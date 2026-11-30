@@ -255,6 +255,16 @@ config LOCALVERSION
 	  object and source tree, in that order.  Your total string can
 	  be a maximum of 64 characters.
 
+config ANDROID_SPOOF_BPF_KERNEL_BITNESS
+	bool "Report aarch64 to Android's bpfloader on 32-bit kernels"
+	depends on !64BIT
+	help
+	  HACK: Android 25Q2+ bpfloader / NetBpfLoad abort with "requires 64
+	  bit kernel".  Report "aarch64" as uname machine to those processes
+	  only.  Needed to run current Android on 32-bit ARM devices.
+
+	  If unsure, say N.
+
 config LOCALVERSION_AUTO
 	bool "Automatically append version information to the version string"
 	default y

@@ -1343,6 +1343,20 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 		return -EFAULT;
 	if (override_architecture(name))
 		return -EFAULT;
+#ifdef CONFIG_ANDROID_SPOOF_BPF_KERNEL_BITNESS
+	/*
+	 * HACK: Android's bpfloader / NetBpfLoad (25Q2+) refuse to run on a
+	 * 32-bit kernel.  Tell only them that this is aarch64.
+	 */
+	if (!strcmp(current->comm, "bpfloader") ||
+	    !strcmp(current->comm, "netbpfload") ||
+	    !strcmp(current->comm, "NetBpfLoad")) {
+		static const char fake_machine[] = "aarch64";
+
+		if (copy_to_user(name->machine, fake_machine, sizeof(fake_machine)))
+			return -EFAULT;
+	}
+#endif
 	return 0;
 }
 
