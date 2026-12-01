@@ -4722,6 +4722,17 @@ static int bpf_prog_get_info_by_fd(struct file *file,
 		}
 	}
 
+#ifdef CONFIG_ANDROID_BPF_FAKE_JITED_LEN
+	/*
+	 * HACK: Android's NetBpfLoad (25Q2+) refuses programs that are not
+	 * JIT compiled.  The ARM32 JIT cannot do bpf-to-bpf calls, so such
+	 * programs run in the interpreter; report a non-zero JIT length for
+	 * them.  Set after the copy above, so no JIT image is ever dumped.
+	 */
+	if (!prog->jited && !info.jited_prog_len)
+		info.jited_prog_len = 1;
+#endif
+
 	ulen = info.nr_jited_ksyms;
 	info.nr_jited_ksyms = prog->aux->func_cnt ? : 1;
 	if (ulen) {

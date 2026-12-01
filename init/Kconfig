@@ -265,6 +265,17 @@ config ANDROID_SPOOF_BPF_KERNEL_BITNESS
 
 	  If unsure, say N.
 
+config ANDROID_BPF_FAKE_JITED_LEN
+	bool "Report interpreted BPF programs as JIT compiled to Android"
+	depends on BPF_SYSCALL && !BPF_JIT_ALWAYS_ON
+	help
+	  HACK: Android 25Q2+ NetBpfLoad aborts when a program was not JIT
+	  compiled (jited_prog_len == 0).  The ARM32 JIT cannot translate
+	  programs with bpf-to-bpf calls, which then run in the interpreter.
+	  Report a JIT length of 1 for those; no JIT image is exposed.
+
+	  If unsure, say N.
+
 config ANDROID_SPOOF_KERNEL_VERSION
 	string "Kernel version to report to Android's network/bpf userspace"
 	default ""
