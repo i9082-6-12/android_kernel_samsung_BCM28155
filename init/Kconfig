@@ -265,6 +265,19 @@ config ANDROID_SPOOF_BPF_KERNEL_BITNESS
 
 	  If unsure, say N.
 
+config ANDROID_SPOOF_KERNEL_VERSION
+	string "Kernel version to report to Android's network/bpf userspace"
+	default ""
+	help
+	  HACK: Android's NetBpfLoad refuses 32-bit userspace on 6.2+ kernels
+	  (and anything not LTS; 6.12 is the newest it accepts there, with ro.board.first_api_level <= 33).  If non-empty, this version is prepended to
+	  the real release ("<this>-<real release>") in uname() for bpfloader,
+	  netbpfload, netd and system_server only, so they all agree on the
+	  kernel version.  /proc/version stays real.  Same idea as
+	  ANDROID_TREBLE_SPOOF_KERNEL_VERSION in older Samsung kernels.
+
+	  Leave empty if unsure.
+
 config LOCALVERSION_AUTO
 	bool "Automatically append version information to the version string"
 	default y

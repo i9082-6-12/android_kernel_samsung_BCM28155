@@ -1343,6 +1343,20 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 		return -EFAULT;
 	if (override_architecture(name))
 		return -EFAULT;
+	if (CONFIG_ANDROID_SPOOF_KERNEL_VERSION[0] &&
+	    (!strcmp(current->comm, "bpfloader") ||
+	     !strcmp(current->comm, "netbpfload") ||
+	     !strcmp(current->comm, "NetBpfLoad") ||
+	     !strcmp(current->comm, "netd") ||
+	     !strcmp(current->comm, "system_server"))) {
+		/* HACK: see ANDROID_SPOOF_KERNEL_VERSION */
+		char rel[__NEW_UTS_LEN + 1];
+
+		snprintf(rel, sizeof(rel), "%s-%s",
+			 CONFIG_ANDROID_SPOOF_KERNEL_VERSION, tmp.release);
+		if (copy_to_user(name->release, rel, sizeof(rel)))
+			return -EFAULT;
+	}
 #ifdef CONFIG_ANDROID_SPOOF_BPF_KERNEL_BITNESS
 	/*
 	 * HACK: Android's bpfloader / NetBpfLoad (25Q2+) refuse to run on a
