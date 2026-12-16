@@ -42,7 +42,7 @@ SECTIONS
     *(.text)
     *(.text.*)
     ARM_STUBS_TEXT
-  }
+  } =0x0000a0e1
   .table : ALIGN(4) {
     _table_start = .;
     LONG(ZIMAGE_MAGIC(6))
