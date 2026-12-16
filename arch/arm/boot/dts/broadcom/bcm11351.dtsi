@@ -4,6 +4,7 @@
 #include <dt-bindings/clock/bcm281xx.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/thermal/thermal.h>
 
 / {
 	#address-cells = <1>;
@@ -24,6 +25,7 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a9";
 			reg = <0>;
+			#cooling-cells = <2>;
 		};
 
 		cpu1: cpu@1 {
@@ -32,6 +34,7 @@
 			enable-method = "brcm,bcm11351-cpu-method";
 			secondary-boot-reg = <0x3500417c>;
 			reg = <1>;
+			#cooling-cells = <2>;
 		};
 	};
 
@@ -239,7 +242,8 @@
 			compatible = "brcm,bcm11351-hub-ccu";
 			reg = <0x34000000 0x0f00>;
 			#clock-cells = <1>;
-			clock-output-names = "tmon_1m";
+			clock-output-names = "tmon_1m",
+					     "tmon_apb";
 		};
 
 		aon_ccu: aon_ccu@35002000 {
@@ -452,5 +456,70 @@
 		clocks = <&master_ccu BCM281XX_MASTER_CCU_DMAC_AXI>;
 		clock-names = "apb_pclk";
 		#dma-cells = <1>;
+	};
+
+	/* Broadcom BCM281xx On-Die Thermal Monitor (TMON, GIC_SPI 183) */
+	tmon: thermal@34008000 {
+		compatible = "brcm,bcm28155-thermal", "brcm,bcm11351-thermal";
+		reg = <0x34008000 0x1000>;
+		interrupts = <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&hub_ccu BCM281XX_HUB_CCU_TMON_APB>,
+			 <&hub_ccu BCM281XX_HUB_CCU_TMON_1M>;
+		clock-names = "apb", "tmon";
+		#thermal-sensor-cells = <0>;
+	};
+
+	thermal-zones {
+		soc-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <2000>;
+			thermal-sensors = <&tmon>;
+
+			trips {
+				soc_alert0: trip-point-0 {
+					temperature = <65000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				soc_alert1: trip-point-1 {
+					temperature = <75000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				soc_alert2: trip-point-2 {
+					temperature = <85000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+
+				soc_crit: trip-crit {
+					temperature = <105000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&soc_alert0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT 1>,
+							 <&cpu1 THERMAL_NO_LIMIT 1>;
+				};
+
+				map1 {
+					trip = <&soc_alert1>;
+					cooling-device = <&cpu0 1 2>,
+							 <&cpu1 1 2>;
+				};
+
+				map2 {
+					trip = <&soc_alert2>;
+					cooling-device = <&cpu0 2 THERMAL_NO_LIMIT>,
+							 <&cpu1 2 THERMAL_NO_LIMIT>;
+				};
+			};
+		};
 	};
 };
