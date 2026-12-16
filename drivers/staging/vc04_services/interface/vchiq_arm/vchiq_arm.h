@@ -32,11 +32,19 @@ enum USE_TYPE_E {
 
 struct vchiq_platform_info {
 	unsigned int cache_line_size;
+	bool is_kona;
 };
 
 struct vchiq_drv_mgmt {
 	struct rpi_firmware *fw;
 	const struct vchiq_platform_info *info;
+
+	phys_addr_t vc_mem_phys;
+	u32 vc_mem_base;
+	u32 vc_mem_load;
+	u32 vc_mem_size;
+	void __iomem *kona_slot_mem;
+	struct vchiq_device *bcm2835_codec;
 
 	bool connected;
 	int num_deferred_callbacks;

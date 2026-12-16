@@ -29,6 +29,7 @@
 #endif	/* IS_ENABLED(CONFIG_RASPBERRYPI_FIRMWARE) */
 
 #define VCHIQ_SERVICE_HANDLE_INVALID 0
+#define VCHIQ_BULK_ACTUAL_ABORTED -1
 
 #define VCHIQ_SLOT_SIZE     4096
 #define VCHIQ_MAX_MSG_SIZE  (VCHIQ_SLOT_SIZE - sizeof(struct vchiq_header))
@@ -119,6 +120,7 @@ struct vchiq_bulk {
 	void *remote_data;
 	int remote_size;
 	int actual;
+	void *kona_bulk;
 };
 
 struct vchiq_bulk_queue {
@@ -407,6 +409,9 @@ struct vchiq_state {
 	struct vchiq_slot_info slot_info[VCHIQ_MAX_SLOTS];
 
 	struct opaque_platform_state *platform_state;
+
+	bool is_master;
+	struct mutex bulk_transfer_mutex;
 };
 
 static inline bool vchiq_remote_initialised(const struct vchiq_state *state)
@@ -533,6 +538,8 @@ int vchiq_prepare_bulk_data(struct vchiq_instance *instance, struct vchiq_bulk *
 			    void __user *uoffset, int size, int dir);
 
 void vchiq_complete_bulk(struct vchiq_instance *instance, struct vchiq_bulk *bulk);
+
+void vchiq_transfer_bulk(struct vchiq_state *state, struct vchiq_bulk *bulk);
 
 void remote_event_signal(struct vchiq_state *state, struct remote_event *event);
 

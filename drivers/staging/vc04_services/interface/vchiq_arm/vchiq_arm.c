@@ -52,6 +52,52 @@
 
 #define ARM_DS_ACTIVE	BIT(2)
 
+/* Broadcom BCM28155 Kona IPC_OPEN doorbell registers (0x34005000) */
+#define KONA_IPC_IPCASTATUS	0x00
+#define KONA_IPC_IPCACLR	0x04
+#define KONA_IPC_IPCASET	0x08	/* ARM -> VideoCore doorbell (VCINTSET) */
+#define KONA_IPC_DOORBELL_VCHIQ	BIT(0)
+#define KONA_IPC_DOORBELL_GPIO	BIT(4)
+#define KONA_IPC_DOORBELL_MASK	0x1f
+
+/* VideoCore IV debug symbol header in VC DDR */
+#define VC_DEBUG_HEADER_OFFSET	0x2800
+#define VC_DEBUG_HEADER_MAGIC	0x48444356U /* 'VCDH' */
+#define VC_MEM_ADDR_MASK	0x3fffffffU
+
+struct vc_debug_header {
+	u32 symbol_table_offset;
+	u32 magic;
+	u32 param_size;
+};
+
+struct vc_debug_symbol {
+	u32 label;
+	u32 addr;
+	u32 size;
+};
+
+struct vchiq_kona_bulk {
+	void *kbuf;
+	struct page **pages;
+	unsigned int num_pages;
+	unsigned int page_offset;
+};
+
+static struct vchiq_drv_mgmt *g_kona_vchiq_mgmt;
+
+struct vchiq_state *vchiq_kona_get_state(void)
+{
+	return g_kona_vchiq_mgmt ? &g_kona_vchiq_mgmt->state : NULL;
+}
+EXPORT_SYMBOL_GPL(vchiq_kona_get_state);
+
+phys_addr_t vchiq_kona_get_vc_mem_phys(void)
+{
+	return g_kona_vchiq_mgmt ? g_kona_vchiq_mgmt->vc_mem_phys : 0;
+}
+EXPORT_SYMBOL_GPL(vchiq_kona_get_vc_mem_phys);
+
 /* Override the default prefix, which would be vchiq_arm (from the filename) */
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX DEVICE_NAME "."
@@ -73,6 +119,11 @@ static const struct vchiq_platform_info bcm2835_info = {
 
 static const struct vchiq_platform_info bcm2836_info = {
 	.cache_line_size = 64,
+};
+
+static const struct vchiq_platform_info bcm28155_info = {
+	.cache_line_size = 32,
+	.is_kona = true,
 };
 
 struct vchiq_arm_state {
@@ -134,6 +185,23 @@ vchiq_doorbell_irq(int irq, void *dev_id)
 	unsigned int status;
 
 	mgmt = dev_get_drvdata(state->dev);
+
+	if (mgmt->info->is_kona) {
+		status = readl(mgmt->regs + KONA_IPC_IPCASTATUS);
+		if (!(status & KONA_IPC_DOORBELL_MASK))
+			return IRQ_NONE;
+
+		writel(status & KONA_IPC_DOORBELL_MASK,
+		       mgmt->regs + KONA_IPC_IPCACLR);
+
+		if (status & KONA_IPC_DOORBELL_VCHIQ)
+			remote_event_pollall(state);
+		if (status & KONA_IPC_DOORBELL_GPIO)
+			writel(KONA_IPC_DOORBELL_GPIO,
+			       mgmt->regs + KONA_IPC_IPCASET);
+
+		return IRQ_HANDLED;
+	}
 
 	/* Read (and clear) the doorbell */
 	status = readl(mgmt->regs + BELL0);
@@ -489,6 +557,142 @@ free_pagelist(struct vchiq_instance *instance, struct vchiq_pagelist_info *pagel
 	cleanup_pagelistinfo(instance, pagelistinfo);
 }
 
+static int vchiq_kona_read_vc_mem(struct vchiq_drv_mgmt *mgmt,
+				  u32 vc_addr, void *dst, size_t len)
+{
+	phys_addr_t phys = mgmt->vc_mem_phys + (vc_addr & VC_MEM_ADDR_MASK);
+	void __iomem *map;
+
+	map = ioremap_wc(phys, len);
+	if (!map)
+		return -ENOMEM;
+
+	memcpy_fromio(dst, map, len);
+	iounmap(map);
+	return 0;
+}
+
+static int vchiq_kona_lookup_u32_sym(struct vchiq_drv_mgmt *mgmt,
+				     const char *name, u32 *out_val)
+{
+	struct vc_debug_header hdr;
+	u32 sym_offset;
+	int i, ret;
+
+	ret = vchiq_kona_read_vc_mem(mgmt,
+				     mgmt->vc_mem_load + VC_DEBUG_HEADER_OFFSET,
+				     &hdr, sizeof(hdr));
+	if (ret)
+		return ret;
+
+	if (hdr.magic != VC_DEBUG_HEADER_MAGIC)
+		return -ENODEV;
+
+	sym_offset = hdr.symbol_table_offset & VC_MEM_ADDR_MASK;
+	for (i = 0; i < 1024; i++) {
+		struct vc_debug_symbol sym;
+		char label[64];
+
+		ret = vchiq_kona_read_vc_mem(mgmt,
+					     sym_offset + i * sizeof(sym),
+					     &sym, sizeof(sym));
+		if (ret)
+			return ret;
+		if (!sym.label)
+			break;
+
+		ret = vchiq_kona_read_vc_mem(mgmt, sym.label, label,
+					     sizeof(label));
+		if (ret)
+			return ret;
+		label[sizeof(label) - 1] = '\0';
+
+		if (strcmp(label, name) == 0 && sym.size == sizeof(u32))
+			return vchiq_kona_read_vc_mem(mgmt, sym.addr,
+						      out_val, sizeof(*out_val));
+	}
+
+	return -ENOENT;
+}
+
+static int vchiq_kona_platform_init(struct platform_device *pdev,
+				    struct vchiq_state *state)
+{
+	struct device *dev = &pdev->dev;
+	struct vchiq_drv_mgmt *drv_mgmt = platform_get_drvdata(pdev);
+	struct vchiq_slot_zero *vchiq_slot_zero;
+	u32 vc_phys32 = 0xc0000000;
+	u32 sm_addr = 0, sm_size = 0;
+	phys_addr_t sm_phys;
+	int err, irq;
+
+	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (err < 0)
+		return err;
+
+	drv_mgmt->vc_mem_base = 0x0b000000;
+	drv_mgmt->vc_mem_load = 0x1f000000;
+	drv_mgmt->vc_mem_size = 0x15000000;
+	of_property_read_u32(dev->of_node, "brcm,vc-mem-phys", &vc_phys32);
+	of_property_read_u32(dev->of_node, "brcm,vc-mem-base", &drv_mgmt->vc_mem_base);
+	of_property_read_u32(dev->of_node, "brcm,vc-mem-load", &drv_mgmt->vc_mem_load);
+	of_property_read_u32(dev->of_node, "brcm,vc-mem-size", &drv_mgmt->vc_mem_size);
+	drv_mgmt->vc_mem_phys = vc_phys32;
+
+	drv_mgmt->regs = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(drv_mgmt->regs))
+		return PTR_ERR(drv_mgmt->regs);
+
+	err = vchiq_kona_lookup_u32_sym(drv_mgmt, "vchiq_ipc_shared_mem", &sm_addr);
+	if (!err)
+		err = vchiq_kona_lookup_u32_sym(drv_mgmt, "vchiq_ipc_shared_mem_size",
+						&sm_size);
+	if (err || !sm_addr || !sm_size) {
+		dev_err(dev, "kona: failed to locate VC DDR VCHIQ shared mem (%d, addr=0x%x size=0x%x)\n",
+			err, sm_addr, sm_size);
+		return err ? err : -ENODEV;
+	}
+
+	sm_phys = drv_mgmt->vc_mem_phys + (sm_addr & VC_MEM_ADDR_MASK);
+	drv_mgmt->kona_slot_mem = devm_ioremap_wc(dev, sm_phys, sm_size);
+	if (!drv_mgmt->kona_slot_mem) {
+		dev_err(dev, "kona: failed to ioremap_wc VCHIQ slots @ %pa (0x%x)\n",
+			&sm_phys, sm_size);
+		return -ENOMEM;
+	}
+
+	vchiq_slot_zero = (struct vchiq_slot_zero __force *)drv_mgmt->kona_slot_mem;
+	state->is_master = true;
+	err = vchiq_init_state(state, vchiq_slot_zero, dev);
+	if (err)
+		return err;
+
+	/* Clear pending Kona IPC_OPEN interrupts before requesting IRQ */
+	writel(0xffffffff, drv_mgmt->regs + KONA_IPC_IPCACLR);
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq <= 0)
+		return irq ? irq : -EINVAL;
+
+	err = devm_request_irq(dev, irq, vchiq_doorbell_irq, IRQF_SHARED,
+			       "VCHIQ Kona doorbell", state);
+	if (err) {
+		dev_err(dev, "kona: failed to register irq=%d (%d)\n", irq, err);
+		return err;
+	}
+
+	/* Notify VideoCore that ARM host is online for GPIO/VCHIQ */
+	writel(KONA_IPC_DOORBELL_GPIO, drv_mgmt->regs + KONA_IPC_IPCASET);
+
+	g_kona_vchiq_mgmt = drv_mgmt;
+	mutex_init(&drv_mgmt->connected_mutex);
+	vchiq_call_connected_callbacks(drv_mgmt);
+
+	dev_info(dev, "kona: VCHIQ ARM-master ready (slots %pa, size 0x%x, irq %d)\n",
+		 &sm_phys, sm_size, irq);
+	return 0;
+}
+
 static int vchiq_platform_init(struct platform_device *pdev, struct vchiq_state *state)
 {
 	struct device *dev = &pdev->dev;
@@ -500,6 +704,9 @@ static int vchiq_platform_init(struct platform_device *pdev, struct vchiq_state 
 	u32 channelbase;
 	int slot_mem_size, frag_mem_size;
 	int err, irq, i;
+
+	if (drv_mgmt->info->is_kona)
+		return vchiq_kona_platform_init(pdev, state);
 
 	/*
 	 * VCHI messages between the CPU and firmware use
@@ -631,15 +838,123 @@ remote_event_signal(struct vchiq_state *state, struct remote_event *event)
 
 	dsb(sy);         /* data barrier operation */
 
-	if (event->armed)
-		writel(0, mgmt->regs + BELL2); /* trigger vc interrupt */
+	if (event->armed) {
+		if (mgmt->info->is_kona)
+			writel(KONA_IPC_DOORBELL_VCHIQ,
+			       mgmt->regs + KONA_IPC_IPCASET);
+		else
+			writel(0, mgmt->regs + BELL2); /* trigger vc interrupt */
+	}
+}
+
+void
+vchiq_transfer_bulk(struct vchiq_state *state, struct vchiq_bulk *bulk)
+{
+	struct vchiq_drv_mgmt *mgmt = dev_get_drvdata(state->dev);
+	struct vchiq_kona_bulk *kb = bulk->kona_bulk;
+	phys_addr_t vc_phys;
+	void __iomem *vc_map;
+
+	if (!mgmt->info->is_kona || !kb || !bulk->remote_data ||
+	    bulk->size != bulk->remote_size || bulk->size <= 0) {
+		bulk->actual = VCHIQ_BULK_ACTUAL_ABORTED;
+		return;
+	}
+
+	vc_phys = mgmt->vc_mem_phys + ((uintptr_t)bulk->remote_data & VC_MEM_ADDR_MASK);
+	vc_map = ioremap_wc(vc_phys, bulk->size);
+	if (!vc_map) {
+		bulk->actual = VCHIQ_BULK_ACTUAL_ABORTED;
+		return;
+	}
+
+	if (kb->kbuf) {
+		if (bulk->dir == VCHIQ_BULK_TRANSMIT)
+			memcpy_toio(vc_map, kb->kbuf, bulk->size);
+		else
+			memcpy_fromio(kb->kbuf, vc_map, bulk->size);
+	} else if (kb->pages) {
+		unsigned int rem = bulk->size;
+		unsigned int off = kb->page_offset;
+		unsigned int vc_off = 0;
+		unsigned int i;
+
+		for (i = 0; i < kb->num_pages && rem; i++) {
+			unsigned int chunk = min_t(unsigned int, rem, PAGE_SIZE - off);
+			u8 *kaddr = kmap_local_page(kb->pages[i]);
+
+			if (bulk->dir == VCHIQ_BULK_TRANSMIT) {
+				memcpy_toio(vc_map + vc_off, kaddr + off, chunk);
+			} else {
+				memcpy_fromio(kaddr + off, vc_map + vc_off, chunk);
+				set_page_dirty_lock(kb->pages[i]);
+			}
+			kunmap_local(kaddr);
+			vc_off += chunk;
+			rem -= chunk;
+			off = 0;
+		}
+	}
+
+	wmb();
+	iounmap(vc_map);
+	bulk->actual = bulk->size;
 }
 
 int
 vchiq_prepare_bulk_data(struct vchiq_instance *instance, struct vchiq_bulk *bulk, void *offset,
 			void __user *uoffset, int size, int dir)
 {
+	struct vchiq_drv_mgmt *mgmt = dev_get_drvdata(instance->state->dev);
 	struct vchiq_pagelist_info *pagelistinfo;
+
+	if (mgmt->info->is_kona) {
+		struct vchiq_kona_bulk *kb;
+
+		kb = kzalloc(sizeof(*kb), GFP_KERNEL);
+		if (!kb)
+			return -ENOMEM;
+
+		if (offset) {
+			kb->kbuf = offset;
+			bulk->data = (dma_addr_t)(uintptr_t)offset;
+		} else if (uoffset) {
+			unsigned long uaddr = (unsigned long)uoffset;
+			unsigned int page_off = offset_in_page(uaddr);
+			unsigned int num_pages =
+				DIV_ROUND_UP(page_off + size, PAGE_SIZE);
+			unsigned int gup_flags =
+				(dir == VCHIQ_BULK_RECEIVE) ? FOLL_WRITE : 0;
+			int pinned;
+
+			kb->pages = kmalloc_array(num_pages, sizeof(*kb->pages),
+						  GFP_KERNEL);
+			if (!kb->pages) {
+				kfree(kb);
+				return -ENOMEM;
+			}
+
+			pinned = pin_user_pages_fast(uaddr & PAGE_MASK,
+						     num_pages, gup_flags,
+						     kb->pages);
+			if (pinned != (int)num_pages) {
+				if (pinned > 0)
+					unpin_user_pages(kb->pages, pinned);
+				kfree(kb->pages);
+				kfree(kb);
+				return pinned < 0 ? pinned : -EFAULT;
+			}
+			kb->num_pages = num_pages;
+			kb->page_offset = page_off;
+			bulk->data = 1;
+		} else {
+			kfree(kb);
+			return -EINVAL;
+		}
+
+		bulk->kona_bulk = kb;
+		return 0;
+	}
 
 	pagelistinfo = create_pagelist(instance, offset, uoffset, size,
 				       (dir == VCHIQ_BULK_RECEIVE)
@@ -663,6 +978,22 @@ vchiq_prepare_bulk_data(struct vchiq_instance *instance, struct vchiq_bulk *bulk
 void
 vchiq_complete_bulk(struct vchiq_instance *instance, struct vchiq_bulk *bulk)
 {
+	struct vchiq_drv_mgmt *mgmt = dev_get_drvdata(instance->state->dev);
+
+	if (mgmt->info->is_kona) {
+		struct vchiq_kona_bulk *kb = bulk ? bulk->kona_bulk : NULL;
+
+		if (kb) {
+			if (kb->pages) {
+				unpin_user_pages(kb->pages, kb->num_pages);
+				kfree(kb->pages);
+			}
+			kfree(kb);
+			bulk->kona_bulk = NULL;
+		}
+		return;
+	}
+
 	if (bulk && bulk->remote_data && bulk->actual)
 		free_pagelist(instance, (struct vchiq_pagelist_info *)bulk->remote_data,
 			      bulk->actual);
@@ -1708,6 +2039,7 @@ void vchiq_platform_conn_state_changed(struct vchiq_state *state,
 static const struct of_device_id vchiq_of_match[] = {
 	{ .compatible = "brcm,bcm2835-vchiq", .data = &bcm2835_info },
 	{ .compatible = "brcm,bcm2836-vchiq", .data = &bcm2836_info },
+	{ .compatible = "brcm,bcm28155-vchiq", .data = &bcm28155_info },
 	{},
 };
 MODULE_DEVICE_TABLE(of, vchiq_of_match);
@@ -1722,20 +2054,22 @@ static int vchiq_probe(struct platform_device *pdev)
 	if (!info)
 		return -EINVAL;
 
-	struct device_node *fw_node __free(device_node) =
-		of_find_compatible_node(NULL, NULL, "raspberrypi,bcm2835-firmware");
-	if (!fw_node) {
-		dev_err(&pdev->dev, "Missing firmware node\n");
-		return -ENOENT;
-	}
-
 	mgmt = devm_kzalloc(&pdev->dev, sizeof(*mgmt), GFP_KERNEL);
 	if (!mgmt)
 		return -ENOMEM;
 
-	mgmt->fw = devm_rpi_firmware_get(&pdev->dev, fw_node);
-	if (!mgmt->fw)
-		return -EPROBE_DEFER;
+	if (!info->is_kona) {
+		struct device_node *fw_node __free(device_node) =
+			of_find_compatible_node(NULL, NULL, "raspberrypi,bcm2835-firmware");
+		if (!fw_node) {
+			dev_err(&pdev->dev, "Missing firmware node\n");
+			return -ENOENT;
+		}
+
+		mgmt->fw = devm_rpi_firmware_get(&pdev->dev, fw_node);
+		if (!mgmt->fw)
+			return -EPROBE_DEFER;
+	}
 
 	mgmt->info = info;
 	platform_set_drvdata(pdev, mgmt);
@@ -1759,8 +2093,13 @@ static int vchiq_probe(struct platform_device *pdev)
 
 	vchiq_debugfs_init(&mgmt->state);
 
-	bcm2835_audio = vchiq_device_register(&pdev->dev, "bcm2835-audio");
-	bcm2835_camera = vchiq_device_register(&pdev->dev, "bcm2835-camera");
+	if (info->is_kona) {
+		mgmt->bcm2835_codec = vchiq_device_register(&pdev->dev, "bcm2835-codec");
+		bcm2835_camera = vchiq_device_register(&pdev->dev, "bcm2835-camera");
+	} else {
+		bcm2835_audio = vchiq_device_register(&pdev->dev, "bcm2835-audio");
+		bcm2835_camera = vchiq_device_register(&pdev->dev, "bcm2835-camera");
+	}
 
 	return 0;
 
@@ -1775,8 +2114,19 @@ static void vchiq_remove(struct platform_device *pdev)
 	struct vchiq_drv_mgmt *mgmt = dev_get_drvdata(&pdev->dev);
 	struct vchiq_arm_state *arm_state;
 
-	vchiq_device_unregister(bcm2835_audio);
-	vchiq_device_unregister(bcm2835_camera);
+	if (mgmt->info->is_kona) {
+		if (mgmt->bcm2835_codec)
+			vchiq_device_unregister(mgmt->bcm2835_codec);
+		if (bcm2835_camera) {
+			vchiq_device_unregister(bcm2835_camera);
+			bcm2835_camera = NULL;
+		}
+		if (g_kona_vchiq_mgmt == mgmt)
+			g_kona_vchiq_mgmt = NULL;
+	} else {
+		vchiq_device_unregister(bcm2835_audio);
+		vchiq_device_unregister(bcm2835_camera);
+	}
 	vchiq_debugfs_deinit();
 	vchiq_deregister_chrdev();
 

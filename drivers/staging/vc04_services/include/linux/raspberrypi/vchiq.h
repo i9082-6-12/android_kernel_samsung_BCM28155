@@ -108,4 +108,7 @@ extern int vchiq_get_peer_version(struct vchiq_instance *instance, unsigned int 
 				  short *peer_version);
 extern struct vchiq_header *vchiq_msg_hold(struct vchiq_instance *instance, unsigned int handle);
 
+extern struct vchiq_state *vchiq_kona_get_state(void);
+extern phys_addr_t vchiq_kona_get_vc_mem_phys(void);
+
 #endif /* VCHIQ_H */

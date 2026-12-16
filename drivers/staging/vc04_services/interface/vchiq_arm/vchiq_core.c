@@ -1288,6 +1288,30 @@ get_bulk_reason(struct vchiq_bulk *bulk)
 	return VCHIQ_BULK_RECEIVE_DONE;
 }
 
+/* Called with the bulk_mutex held on ARM-master platforms (e.g. Kona/Capri) */
+static int
+resolve_bulks(struct vchiq_service *service, struct vchiq_bulk_queue *queue)
+{
+	struct vchiq_state *state = service->state;
+	int resolved = 0;
+
+	while ((queue->process != queue->local_insert) &&
+	       (queue->process != queue->remote_insert)) {
+		struct vchiq_bulk *bulk = &queue->bulks[BULK_INDEX(queue->process)];
+
+		if (mutex_lock_killable(&state->bulk_transfer_mutex))
+			break;
+
+		vchiq_transfer_bulk(state, bulk);
+		mutex_unlock(&state->bulk_transfer_mutex);
+
+		vchiq_complete_bulk(service->instance, bulk);
+		queue->process++;
+		resolved++;
+	}
+	return resolved;
+}
+
 /* Called by the slot handler - don't hold the bulk mutex */
 static int
 notify_bulks(struct vchiq_service *service, struct vchiq_bulk_queue *queue,
@@ -1301,55 +1325,78 @@ notify_bulks(struct vchiq_service *service, struct vchiq_bulk_queue *queue,
 		(queue == &service->bulk_tx) ? 't' : 'r',
 		queue->process, queue->remote_notify, queue->remove);
 
-	queue->remote_notify = queue->process;
+	if (service->state->is_master) {
+		while (queue->remote_notify != queue->process) {
+			struct vchiq_bulk *bulk =
+				&queue->bulks[BULK_INDEX(queue->remote_notify)];
+			int msgtype = (bulk->dir == VCHIQ_BULK_TRANSMIT) ?
+				VCHIQ_MSG_BULK_RX_DONE : VCHIQ_MSG_BULK_TX_DONE;
+			int msgid = VCHIQ_MAKE_MSG(msgtype, service->localport,
+						   service->remoteport);
 
-	while (queue->remove != queue->remote_notify) {
-		struct vchiq_bulk *bulk =
-			&queue->bulks[BULK_INDEX(queue->remove)];
-
-		/*
-		 * Only generate callbacks for non-dummy bulk
-		 * requests, and non-terminated services
-		 */
-		if (bulk->data && service->instance) {
-			if (bulk->actual != VCHIQ_BULK_ACTUAL_ABORTED) {
-				if (bulk->dir == VCHIQ_BULK_TRANSMIT) {
-					VCHIQ_SERVICE_STATS_INC(service, bulk_tx_count);
-					VCHIQ_SERVICE_STATS_ADD(service, bulk_tx_bytes,
-								bulk->actual);
-				} else {
-					VCHIQ_SERVICE_STATS_INC(service, bulk_rx_count);
-					VCHIQ_SERVICE_STATS_ADD(service, bulk_rx_bytes,
-								bulk->actual);
-				}
-			} else {
-				VCHIQ_SERVICE_STATS_INC(service, bulk_aborted_count);
-			}
-			if (bulk->mode == VCHIQ_BULK_MODE_BLOCKING) {
-				struct bulk_waiter *waiter;
-
-				spin_lock(&service->state->bulk_waiter_spinlock);
-				waiter = bulk->userdata;
-				if (waiter) {
-					waiter->actual = bulk->actual;
-					complete(&waiter->event);
-				}
-				spin_unlock(&service->state->bulk_waiter_spinlock);
-			} else if (bulk->mode == VCHIQ_BULK_MODE_CALLBACK) {
-				enum vchiq_reason reason =
-						get_bulk_reason(bulk);
-				status = make_service_callback(service, reason,	NULL,
-							       bulk->userdata);
-				if (status == -EAGAIN)
+			if (bulk->remote_data) {
+				status = queue_message(service->state, NULL,
+						       msgid, memcpy_copy_callback,
+						       &bulk->actual,
+						       sizeof(bulk->actual), 0);
+				if (status)
 					break;
 			}
+			queue->remote_notify++;
 		}
-
-		queue->remove++;
-		complete(&service->bulk_remove_event);
+	} else {
+		queue->remote_notify = queue->process;
 	}
-	if (!retry_poll)
-		status = 0;
+
+	if (!status) {
+		while (queue->remove != queue->remote_notify) {
+			struct vchiq_bulk *bulk =
+				&queue->bulks[BULK_INDEX(queue->remove)];
+
+			/*
+			 * Only generate callbacks for non-dummy bulk
+			 * requests, and non-terminated services
+			 */
+			if (bulk->data && service->instance) {
+				if (bulk->actual != VCHIQ_BULK_ACTUAL_ABORTED) {
+					if (bulk->dir == VCHIQ_BULK_TRANSMIT) {
+						VCHIQ_SERVICE_STATS_INC(service, bulk_tx_count);
+						VCHIQ_SERVICE_STATS_ADD(service, bulk_tx_bytes,
+									bulk->actual);
+					} else {
+						VCHIQ_SERVICE_STATS_INC(service, bulk_rx_count);
+						VCHIQ_SERVICE_STATS_ADD(service, bulk_rx_bytes,
+									bulk->actual);
+					}
+				} else {
+					VCHIQ_SERVICE_STATS_INC(service, bulk_aborted_count);
+				}
+				if (bulk->mode == VCHIQ_BULK_MODE_BLOCKING) {
+					struct bulk_waiter *waiter;
+
+					spin_lock(&service->state->bulk_waiter_spinlock);
+					waiter = bulk->userdata;
+					if (waiter) {
+						waiter->actual = bulk->actual;
+						complete(&waiter->event);
+					}
+					spin_unlock(&service->state->bulk_waiter_spinlock);
+				} else if (bulk->mode == VCHIQ_BULK_MODE_CALLBACK) {
+					enum vchiq_reason reason =
+							get_bulk_reason(bulk);
+					status = make_service_callback(service, reason, NULL,
+								       bulk->userdata);
+					if (status == -EAGAIN)
+						break;
+				}
+			}
+
+			queue->remove++;
+			complete(&service->bulk_remove_event);
+		}
+		if (!retry_poll)
+			status = 0;
+	}
 
 	if (status == -EAGAIN)
 		request_poll(service->state, service, (queue == &service->bulk_tx) ?
@@ -1708,12 +1755,38 @@ parse_message(struct vchiq_state *state, struct vchiq_header *header)
 		break;
 	case VCHIQ_MSG_BULK_RX:
 	case VCHIQ_MSG_BULK_TX:
-		/*
-		 * We should never receive a bulk request from the
-		 * other side since we're not setup to perform as the
-		 * master.
-		 */
-		WARN_ON(1);
+		if (!state->is_master) {
+			WARN_ON(1);
+			break;
+		}
+		if ((service->remoteport == remoteport) &&
+		    (service->srvstate == VCHIQ_SRVSTATE_OPEN)) {
+			struct vchiq_bulk_queue *queue;
+			struct vchiq_bulk *bulk;
+			int resolved = 0;
+
+			queue = (type == VCHIQ_MSG_BULK_RX) ?
+				&service->bulk_tx : &service->bulk_rx;
+
+			DEBUG_TRACE(PARSE_LINE);
+			if (mutex_lock_killable(&service->bulk_mutex)) {
+				DEBUG_TRACE(PARSE_LINE);
+				goto bail_not_ready;
+			}
+
+			bulk = &queue->bulks[BULK_INDEX(queue->remote_insert)];
+			bulk->remote_data = (void *)(uintptr_t)((u32 *)header->data)[0];
+			bulk->remote_size = ((int *)header->data)[1];
+			wmb();
+			queue->remote_insert++;
+
+			if (state->conn_state == VCHIQ_CONNSTATE_CONNECTED)
+				resolved = resolve_bulks(service, queue);
+
+			mutex_unlock(&service->bulk_mutex);
+			if (resolved)
+				notify_bulks(service, queue, RETRY_POLL);
+		}
 		break;
 	case VCHIQ_MSG_BULK_RX_DONE:
 	case VCHIQ_MSG_BULK_TX_DONE:
@@ -2144,17 +2217,24 @@ vchiq_init_state(struct vchiq_state *state, struct vchiq_slot_zero *slot_zero, s
 {
 	struct vchiq_shared_state *local;
 	struct vchiq_shared_state *remote;
+	bool is_master = state->is_master;
 	char threadname[16];
 	int i, ret;
 
-	local = &slot_zero->slave;
-	remote = &slot_zero->master;
+	if (is_master) {
+		local = &slot_zero->master;
+		remote = &slot_zero->slave;
+	} else {
+		local = &slot_zero->slave;
+		remote = &slot_zero->master;
+	}
 
 	if (local->initialised) {
 		if (remote->initialised)
 			dev_err(dev, "local state has already been initialised\n");
 		else
-			dev_err(dev, "master/slave mismatch two slaves\n");
+			dev_err(dev, "master/slave mismatch (%s)\n",
+				is_master ? "two masters" : "two slaves");
 
 		return -EINVAL;
 	}
@@ -2162,6 +2242,8 @@ vchiq_init_state(struct vchiq_state *state, struct vchiq_slot_zero *slot_zero, s
 	memset(state, 0, sizeof(struct vchiq_state));
 
 	state->dev = dev;
+	state->is_master = is_master;
+	mutex_init(&state->bulk_transfer_mutex);
 
 	/*
 	 * initialize shared state pointers
@@ -2736,26 +2818,37 @@ vchiq_bulk_xfer_queue_msg_interruptible(struct vchiq_service *service,
 	if (service->srvstate != VCHIQ_SRVSTATE_OPEN)
 		goto unlock_both_error_exit;
 
-	payload[0] = lower_32_bits(bulk->data);
-	payload[1] = bulk->size;
-	status = queue_message(state,
-			       NULL,
-			       VCHIQ_MAKE_MSG(dir_msgtype,
-					      service->localport,
-					      service->remoteport),
-			       memcpy_copy_callback,
-			       &payload,
-			       sizeof(payload),
-			       QMFLAGS_IS_BLOCKING |
-			       QMFLAGS_NO_MUTEX_LOCK |
-			       QMFLAGS_NO_MUTEX_UNLOCK);
-	if (status)
-		goto unlock_both_error_exit;
+	if (state->is_master) {
+		queue->local_insert++;
+		mutex_unlock(&state->slot_mutex);
+		if (resolve_bulks(service, queue))
+			request_poll(state, service,
+				     (dir == VCHIQ_BULK_TRANSMIT) ?
+				     VCHIQ_POLL_TXNOTIFY : VCHIQ_POLL_RXNOTIFY);
+		mutex_unlock(&service->bulk_mutex);
+		status = 0;
+	} else {
+		payload[0] = lower_32_bits(bulk->data);
+		payload[1] = bulk->size;
+		status = queue_message(state,
+				       NULL,
+				       VCHIQ_MAKE_MSG(dir_msgtype,
+						      service->localport,
+						      service->remoteport),
+				       memcpy_copy_callback,
+				       &payload,
+				       sizeof(payload),
+				       QMFLAGS_IS_BLOCKING |
+				       QMFLAGS_NO_MUTEX_LOCK |
+				       QMFLAGS_NO_MUTEX_UNLOCK);
+		if (status)
+			goto unlock_both_error_exit;
 
-	queue->local_insert++;
+		queue->local_insert++;
 
-	mutex_unlock(&state->slot_mutex);
-	mutex_unlock(&service->bulk_mutex);
+		mutex_unlock(&state->slot_mutex);
+		mutex_unlock(&service->bulk_mutex);
+	}
 
 	dev_dbg(state->dev, "core: %d: bt:%d %cx li=%x ri=%x p=%x\n",
 		state->id, service->localport, dir_char, queue->local_insert,
@@ -2832,7 +2925,7 @@ vchiq_close_service_internal(struct vchiq_service *service, int close_recvd)
 		mutex_lock(&state->sync_mutex);
 		fallthrough;
 	case VCHIQ_SRVSTATE_OPEN:
-		if (close_recvd) {
+		if (state->is_master || close_recvd) {
 			if (!do_abort_bulks(service))
 				status = -EAGAIN;
 		}
@@ -2872,9 +2965,11 @@ vchiq_close_service_internal(struct vchiq_service *service, int close_recvd)
 			/* This happens when a process is killed mid-close */
 			break;
 
-		if (!do_abort_bulks(service)) {
-			status = -EAGAIN;
-			break;
+		if (!state->is_master) {
+			if (!do_abort_bulks(service)) {
+				status = -EAGAIN;
+				break;
+			}
 		}
 
 		if (!status)
@@ -2964,7 +3059,13 @@ vchiq_connect_internal(struct vchiq_state *state, struct vchiq_instance *instanc
 	}
 
 	if (state->conn_state == VCHIQ_CONNSTATE_CONNECTING) {
-		if (wait_for_completion_interruptible(&state->connect))
+		long ret = wait_for_completion_interruptible_timeout(&state->connect,
+								     msecs_to_jiffies(5000));
+		if (ret == 0) {
+			dev_err(state->dev, "core: timed out waiting for VCHIQ connect\n");
+			return -ETIMEDOUT;
+		}
+		if (ret < 0)
 			return -EAGAIN;
 
 		vchiq_set_conn_state(state, VCHIQ_CONNSTATE_CONNECTED);
