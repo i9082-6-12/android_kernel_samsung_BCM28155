@@ -277,7 +277,17 @@ not_angel:
 		 * of this range.
 		 */
 		mov	r0, pc
+#ifdef CONFIG_ARCH_BCM_281XX
+		/*
+		 * Broadcom BCM28155 (GT-I9082) places AP DRAM at 0xA2000000
+		 * above 32 MiB CP/modem RAM (0xA0000000-0xA1FFFFFF). A 128 MiB
+		 * mask (0xf8000000) rounds down to 0xA0000000 and decompresses
+		 * into CP/modem RAM while missing ATAGs at 0xA2000100.
+		 */
+		and	r0, r0, #0xff000000
+#else
 		and	r0, r0, #0xf8000000
+#endif
 #ifdef CONFIG_USE_OF
 		adr	r1, LC1
 #ifdef CONFIG_ARM_APPENDED_DTB
@@ -478,6 +488,20 @@ dtb_check_done:
 		 */
 		add	r10, r10, #((reloc_code_end - restart + 256) & ~255)
 		bic	r10, r10, #255
+
+#ifdef CONFIG_ARCH_BCM_281XX
+		/*
+		 * Samsung S-Boot 4.0 on GT-I9082 hardcodes the initrd load
+		 * address at PHYS_OFFSET + 0x01000000 (0xA3000000) regardless
+		 * of boot_img_hdr.ramdisk_addr. Keep relocated zImage + DTB
+		 * above PHYS_OFFSET + 0x01800000 so it never overwrites the
+		 * initrd during decompression.
+		 */
+		bic	r5, r4, #255
+		add	r5, r5, #0x01800000
+		cmp	r10, r5
+		movlo	r10, r5
+#endif
 
 		/* Get start of code we want to copy and align it down. */
 		adr	r5, restart
@@ -864,9 +888,81 @@ __armv4_mmu_cache_on:
 #endif
 		mov	pc, r12
 
+#ifdef CONFIG_ARCH_BCM_281XX
+/*
+ * Broadcom Kona (BCM28155) S-Boot disables MMU/D-cache before jumping to
+ * Linux without invalidating Cortex-A9 L1 D-cache tags. Ported from
+ * Broadcom 3.0 CONFIG_KONA_DCACHE_INVALIDATION: invalidate all D-cache
+ * sets/ways before __armv7_mmu_cache_on enables SCTLR.C/M.
+ */
+__armv7_mmu_dcache_inv:
+		mrc	p15, 0, r0, c0, c0, 0	@ read MIDR
+		ldr	r1, =0xff0ffff0
+		and	r0, r1			@ extract pertinent CPUID bits
+		ldr	r1, =0x410fc090
+		cmp	r0, r1			@ check against ARM Cortex-A9
+		movne	pc, lr			@ exit if not equal
+		mrc	p15, 0, r0, c0, c1, 5	@ read ID_MMFR1
+		tst	r0, #0xf << 16		@ hierarchical cache (ARMv7)
+		movne	pc, lr			@   - not hierarchical, return
+		dmb
+		mov	r10, #0			@ init cache level to 0
+		mov	r11, #0			@   - level offset bit to 0
+__armv7_mmu_dcache_inv_level_loop:
+		mrc	p15, 1, r0, c0, c0, 1	@ read clidr
+		ldr	r1, =0x1fffff
+		and	r0, r0, r1		@ extract all valid CtypeX bits
+		lsr	r0, r0, r11		@ right-align to current level
+		ands	r0, r0, #0x7		@ extract CtypeX bits for current level
+		beq	__armv7_mmu_dcache_inv_done
+		cmp	r0, #2			@ require min d-cache or unified cache
+		addlo	r10, #1			@   - increment level
+		addlo	r11, #3			@   - increment level bit offset
+		blo	__armv7_mmu_dcache_inv_level_loop
+__armv7_mmu_dcache_inv_cont:
+		mov	r0, r10, lsl #1		@ select d- or unified-cache
+		mcr	p15, 2, r0, c0, c0, 0	@ select current cache level in csselr
+		isb				@ sync updated csselr & csidr
+		mrc	p15, 1, r0, c0, c0, 0	@ read the new csidr
+		ldr	r1, =0x0fffe000
+		and	r1, r1, r0		@ extract the max number of sets (r1)
+		lsr	r1, r1, #13
+		ldr	r2, =0x00001ff8
+		and	r2, r2, r0		@ extract the max way associativity (r2)
+		lsr	r2, r2, #3
+		clz	r3, r2			@ r3 = way shift bits
+		and	r0, r0, #0x7		@ extract the line size
+		add	r0, r0, #4		@ r0 = set shift bits
+__armv7_mmu_dcache_inv_way_set_loop:
+		mov	r9, r10, lsl #1		@ factor level into r9
+		orr	r9, r1, lsl r0		@ factor set into r9
+		orr	r9, r2, lsl r3		@ factor way into r9
+		mcr	p15, 0, r9, c7, c6, 2	@ invalidate by set/way
+		cmp	r1, #0			@ check for end of set count
+		subne	r1, r1, #1		@ decrement set, if not zero
+		bne	__armv7_mmu_dcache_inv_way_set_loop
+		cmp	r2, #0			@ check for end of way count
+		addeq	r10, #1			@   - end, increment level
+		addeq	r11, #3			@   - end, increment level shift
+		beq	__armv7_mmu_dcache_inv_level_loop
+		sub	r2, r2, #1		@ decrement way
+		mrc	p15, 1, r9, c0, c0, 0	@ re-read the csidr
+		ldr	r1, =0x0fffe000
+		and	r1, r1, r9		@ extract the max number of sets (r1)
+		lsr	r1, r1, #13
+		b	__armv7_mmu_dcache_inv_way_set_loop
+__armv7_mmu_dcache_inv_done:
+		dsb
+		isb
+		mov	pc, lr
+#endif
+
 __armv7_mmu_cache_on:
 		enable_cp15_barriers	r11
 		mov	r12, lr
+#ifdef CONFIG_ARCH_BCM_281XX
+		bl	__armv7_mmu_dcache_inv
+#endif
 #ifdef CONFIG_MMU
 		mrc	p15, 0, r11, c0, c1, 4	@ read ID_MMFR0
 		tst	r11, #0xf		@ VMSA

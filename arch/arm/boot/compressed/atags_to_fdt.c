@@ -127,6 +127,30 @@ static void hex_str(char *out, uint32_t value)
  *    = 1 -> bad ATAG (may retry with another possible ATAG pointer)
  *    < 0 -> error from libfdt
  */
+#ifdef CONFIG_ARCH_BCM_281XX
+static int atag_has_token(const char *s, const char *tok)
+{
+	const char *p = s;
+	int tlen = strlen(tok);
+
+	if (!s || !tlen)
+		return 0;
+
+	while (*p) {
+		while (*p == ' ')
+			p++;
+		if (!*p)
+			break;
+		if (memcmp(p, tok, tlen) == 0 &&
+		    (p[tlen] == '\0' || p[tlen] == ' '))
+			return 1;
+		while (*p && *p != ' ')
+			p++;
+	}
+	return 0;
+}
+#endif
+
 int atags_to_fdt(void *atag_list, void *fdt, int total_space)
 {
 	struct tag *atag = atag_list;
@@ -169,6 +193,16 @@ int atags_to_fdt(void *atag_list, void *fdt, int total_space)
 			else
 				setprop_string(fdt, "/chosen", "bootargs",
 					       atag->u.cmdline.cmdline);
+#ifdef CONFIG_ARCH_BCM_281XX
+			/*
+			 * Samsung S-Boot signals offline LPM charging via
+			 * lpcharge=1 instead of androidboot.mode=charger.
+			 */
+			if (atag_has_token(atag->u.cmdline.cmdline,
+					   "lpcharge=1"))
+				merge_fdt_bootargs(fdt,
+						   "androidboot.mode=charger");
+#endif
 		} else if (atag->hdr.tag == ATAG_MEM) {
 			if (memcount >= sizeof(mem_reg_property)/4)
 				continue;
@@ -197,6 +231,25 @@ int atags_to_fdt(void *atag_list, void *fdt, int total_space)
 			uint32_t initrd_start, initrd_size;
 			initrd_start = atag->u.initrd.start;
 			initrd_size = atag->u.initrd.size;
+#ifdef CONFIG_ARCH_BCM_281XX
+			/*
+			 * Samsung S-Boot 4.0 hardcodes the initrd load address
+			 * at 0xA3000000 (PHYS_OFFSET + 16 MiB) regardless of
+			 * boot_img_hdr.ramdisk_addr. Modern ACK 6.12 Images
+			 * exceed 16 MiB uncompressed; relocate the initrd up
+			 * to 0xA8000000 (PHYS_OFFSET + 96 MiB) before
+			 * decompress_kernel() overwrites 0xA3000000.
+			 */
+			if (initrd_start >= 0xa2000000 &&
+			    initrd_start < 0xa6000000 &&
+			    initrd_size > 0 && initrd_size <= 0x02000000) {
+				const uint32_t safe_addr = 0xa8000000;
+				memcpy((void *)safe_addr,
+				       (const void *)initrd_start,
+				       initrd_size);
+				initrd_start = safe_addr;
+			}
+#endif
 			setprop_cell(fdt, "/chosen", "linux,initrd-start",
 					initrd_start);
 			setprop_cell(fdt, "/chosen", "linux,initrd-end",
