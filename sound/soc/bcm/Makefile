@@ -13,3 +13,6 @@ obj-$(CONFIG_SND_SOC_CYGNUS) += snd-soc-cygnus.o
 snd-soc-63xx-y := bcm63xx-i2s-whistler.o bcm63xx-pcm-whistler.o
 
 obj-$(CONFIG_SND_BCM63XX_I2S_WHISTLER) += snd-soc-63xx.o
+
+# BCM28155 Capri CAPH Platform Support
+obj-$(CONFIG_SND_BCM_CAPRI_CAPH) += bcm-capri-caph.o
