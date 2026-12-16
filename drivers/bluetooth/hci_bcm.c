@@ -396,6 +396,9 @@ static int bcm_setup_sleep(struct hci_uart *hu)
 	struct bcm_set_sleep_mode sleep_params = default_sleep_params;
 
 	sleep_params.host_wake_active = !bcm->dev->irq_active_low;
+	if (bcm->dev && bcm->dev->device_wakeup &&
+	    gpiod_is_active_low(bcm->dev->device_wakeup))
+		sleep_params.bt_wake_active = 0;
 
 	skb = __hci_cmd_sync(hu->hdev, 0xfc27, sizeof(sleep_params),
 			     &sleep_params, HCI_INIT_TIMEOUT);
