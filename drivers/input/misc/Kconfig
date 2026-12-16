@@ -956,6 +956,15 @@ config INPUT_RT5120_PWRKEY
 	  To compile this driver as a module, choose M here. the module will
 	  be called rt5120-pwrkey.
 
+config INPUT_KONA_HEADSET
+	tristate "Broadcom Kona (BCM28155) 3.5mm headset jack and ACI button driver"
+	depends on ARCH_BCM_MOBILE || COMPILE_TEST
+	depends on EXTCON && GPIOLIB
+	help
+	  Say Y or M here to enable 3.5mm headset jack detection, 3-pole/4-pole
+	  identification, and ACI/AUXMIC inline multi-button support on Broadcom
+	  Kona/Capri (BCM28155) mobile SoCs.
+
 config INPUT_STPMIC1_ONKEY
 	tristate "STPMIC1 PMIC Onkey support"
 	depends on MFD_STPMIC1
