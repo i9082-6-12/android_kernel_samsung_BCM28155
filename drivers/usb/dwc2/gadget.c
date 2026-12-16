@@ -1956,6 +1956,7 @@ static void dwc2_hsotg_process_control(struct dwc2_hsotg *hsotg,
 		switch (ctrl->bRequest) {
 		case USB_REQ_SET_ADDRESS:
 			hsotg->connected = 1;
+			pm_stay_awake(hsotg->dev);
 			dcfg = dwc2_readl(hsotg, DCFG);
 			dcfg &= ~DCFG_DEVADDR_MASK;
 			dcfg |= (le16_to_cpu(ctrl->wValue) <<
@@ -3320,6 +3321,8 @@ void dwc2_hsotg_disconnect(struct dwc2_hsotg *hsotg)
 		return;
 
 	hsotg->connected = 0;
+	pm_relax(hsotg->dev);
+	pm_wakeup_event(hsotg->dev, 3000);
 	hsotg->test_mode = 0;
 
 	/* all endpoints should be shutdown */

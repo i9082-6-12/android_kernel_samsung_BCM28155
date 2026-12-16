@@ -452,6 +452,8 @@ static void dwc2_handle_wakeup_detected_intr(struct dwc2_hsotg *hsotg)
 			/* Change to L0 state */
 			hsotg->lx_state = DWC2_L0;
 		}
+		if (hsotg->connected)
+			pm_stay_awake(hsotg->dev);
 	} else {
 		if (hsotg->lx_state == DWC2_L2) {
 			if (hsotg->in_ppd) {
@@ -541,6 +543,8 @@ static void dwc2_handle_usb_suspend_intr(struct dwc2_hsotg *hsotg)
 			return;
 		}
 		if (dsts & DSTS_SUSPSTS) {
+			pm_relax(hsotg->dev);
+			pm_wakeup_event(hsotg->dev, 3000);
 			switch (hsotg->params.power_down) {
 			case DWC2_POWER_DOWN_PARAM_PARTIAL:
 				ret = dwc2_enter_partial_power_down(hsotg);

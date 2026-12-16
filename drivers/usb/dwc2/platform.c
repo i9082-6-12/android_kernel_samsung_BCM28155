@@ -623,6 +623,7 @@ static int dwc2_driver_probe(struct platform_device *dev)
 			dwc2_hsotg_remove(hsotg);
 			goto error_debugfs;
 		}
+		device_init_wakeup(hsotg->dev, true);
 	}
 #endif /* CONFIG_USB_DWC2_PERIPHERAL || CONFIG_USB_DWC2_DUAL_ROLE */
 	return 0;
