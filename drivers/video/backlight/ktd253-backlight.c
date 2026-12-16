@@ -26,18 +26,27 @@
 #define KTD253_T_HIGH_NS (200 + 10) /* Additional 10ns as safety factor */
 #define KTD253_T_OFF_CRIT_NS 100000 /* 100 us, now it doesn't look good */
 #define KTD253_T_OFF_MS 3
+#define KTD3102_T_PULSE_US 2
+#define KTD3102_T_STARTUP_US 100
 
 struct ktd253_backlight {
 	struct device *dev;
 	struct backlight_device *bl;
 	struct gpio_desc *gpiod;
+	struct gpio_desc *pwm_gpiod;
+	bool is_ktd3102;
 	u16 ratio;
 };
 
 static void ktd253_backlight_set_max_ratio(struct ktd253_backlight *ktd253)
 {
+	if (ktd253->pwm_gpiod)
+		gpiod_set_value_cansleep(ktd253->pwm_gpiod, 1);
 	gpiod_set_value_cansleep(ktd253->gpiod, 1);
-	ndelay(KTD253_T_HIGH_NS);
+	if (ktd253->is_ktd3102)
+		udelay(KTD3102_T_STARTUP_US);
+	else
+		ndelay(KTD253_T_HIGH_NS);
 	/* We always fall back to this when we power on */
 }
 
@@ -57,6 +66,18 @@ static int ktd253_backlight_stepdown(struct ktd253_backlight *ktd253)
 	 * top so we have the backlight in a known state.
 	 */
 	u64 ns;
+
+	if (ktd253->is_ktd3102) {
+		unsigned long flags;
+
+		local_irq_save(flags);
+		udelay(KTD3102_T_PULSE_US);
+		gpiod_set_value(ktd253->gpiod, 0);
+		udelay(KTD3102_T_PULSE_US);
+		gpiod_set_value(ktd253->gpiod, 1);
+		local_irq_restore(flags);
+		return 0;
+	}
 
 	ns = ktime_get_ns();
 	gpiod_set_value(ktd253->gpiod, 0);
@@ -89,6 +110,8 @@ static int ktd253_backlight_update_status(struct backlight_device *bl)
 
 	if (target_ratio == 0) {
 		gpiod_set_value_cansleep(ktd253->gpiod, 0);
+		if (ktd253->pwm_gpiod)
+			gpiod_set_value_cansleep(ktd253->pwm_gpiod, 0);
 		/*
 		 * We need to keep the GPIO low for at least this long
 		 * to actually switch the KTD253 off.
@@ -171,11 +194,18 @@ static int ktd253_backlight_probe(struct platform_device *pdev)
 		brightness = max_brightness;
 	}
 
+	ktd253->is_ktd3102 = of_device_is_compatible(dev->of_node, "kinetic,ktd3102");
+
 	ktd253->gpiod = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
 	if (IS_ERR(ktd253->gpiod))
 		return dev_err_probe(dev, PTR_ERR(ktd253->gpiod),
 				     "gpio line missing or invalid.\n");
 	gpiod_set_consumer_name(ktd253->gpiod, dev_name(dev));
+
+	ktd253->pwm_gpiod = devm_gpiod_get_optional(dev, "pwm", GPIOD_OUT_LOW);
+	if (IS_ERR(ktd253->pwm_gpiod))
+		return dev_err_probe(dev, PTR_ERR(ktd253->pwm_gpiod),
+				     "pwm gpio line invalid.\n");
 	/* Bring backlight to a known off state */
 	msleep(KTD253_T_OFF_MS);
 
@@ -205,6 +235,7 @@ static int ktd253_backlight_probe(struct platform_device *pdev)
 static const struct of_device_id ktd253_backlight_of_match[] = {
 	{ .compatible = "kinetic,ktd253" },
 	{ .compatible = "kinetic,ktd259" },
+	{ .compatible = "kinetic,ktd3102" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, ktd253_backlight_of_match);
