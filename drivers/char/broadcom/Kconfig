@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-2.0-only
+menu "Broadcom BCM28155 Capri Modem and RIL Drivers"
+	depends on ARCH_BCM_281XX
+
+config BRCM_FUSE_LOG
+	tristate "Broadcom FUSE Modem Logging (/dev/bcm_log)"
+	default m
+	help
+	  Provides Broadcom MTT logging transport (/dev/bcm_log and
+	  /dev/bcm_audio_log) and BCMLOG_* APIs used by the Capri cellular
+	  modem IPC/RPC stack.
+
+config BCM_MODEM
+	tristate "Broadcom BCM28155 Capri Cellular Modem / FUSE IPC / RIL Stack"
+	depends on BRCM_FUSE_LOG && NET && REGULATOR
+	default m
+	help
+	  Full Broadcom Capri (BCM28155) AP-CP shared memory FUSE IPC,
+	  XDR/RPC (/dev/bcm_irpc, /dev/bcm_rpc), SysRPC (Dual-SIM LDO
+	  simldo1/simldo2 control & PMU ADC bridge), cellular packet data
+	  netdev (rmnet0.. + /proc/bcm_fuse_net_config), sysparm calibration,
+	  modem security (/dev/bcm_security), and virtual serial port
+	  (/dev/bcm_vsp).
+
+config BCM_GPS_CNTIN
+	tristate "Broadcom AGPS CNTIN Driver (/dev/bcm_gps)"
+	default m
+	help
+	  Provides /dev/bcm_gps AGPS clock ioctl interface for Broadcom RIL.
+
+config BCM_FLIGHTMODE_OPT
+	tristate "Broadcom Flight Mode Optimization Driver (/dev/flightmode-opt)"
+	default m
+	help
+	  Provides /dev/flightmode-opt character device expected by Broadcom RIL.
+
+endmenu
