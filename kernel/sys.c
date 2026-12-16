@@ -1347,6 +1347,7 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	    (!strcmp(current->comm, "bpfloader") ||
 	     !strcmp(current->comm, "netbpfload") ||
 	     !strcmp(current->comm, "NetBpfLoad") ||
+	     !strcmp(current->comm, "uprobestatsbpfl") ||
 	     !strcmp(current->comm, "netd") ||
 	     !strcmp(current->comm, "system_server"))) {
 		/* HACK: see ANDROID_SPOOF_KERNEL_VERSION */
@@ -1365,6 +1366,7 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	if (!strcmp(current->comm, "bpfloader") ||
 	    !strcmp(current->comm, "netbpfload") ||
 	    !strcmp(current->comm, "NetBpfLoad") ||
+	    !strcmp(current->comm, "uprobestatsbpfl") ||
 	    !strcmp(current->comm, "netd")) {
 		static const char fake_machine[] = "aarch64";
 
