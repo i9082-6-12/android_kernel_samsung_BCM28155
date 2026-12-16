@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config DRM_VC_KONA
+	tristate "Broadcom BCM28155 (Kona) VideoCore IV DRM/KMS & V3D-over-VCHIQ driver"
+	depends on DRM && (ARCH_BCM_MOBILE || COMPILE_TEST)
+	depends on BCM2835_VCHIQ
+	select DRM_KMS_HELPER
+	select DRM_GEM_DMA_HELPER
+	select DRM_FBDEV_DMA
+	help
+	  Modern DRM/KMS atomic display and VC4 V3D 3D proxy driver for
+	  Broadcom BCM28155 (Capri/Kona) devices bridging Mesa3D vc4
+	  (OpenGL ES 2.0/2.1), minigbm (DRV_VC4), and drm_hwcomposer HWC3
+	  to VideoCore IV over Kona VCHIQ ('FBUF' and 'KHST'/'KHAB').
