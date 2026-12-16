@@ -90,6 +90,7 @@ struct hci_dev *hci_dev_get(int index)
 {
 	return __hci_dev_get(index, NULL);
 }
+EXPORT_SYMBOL_GPL(hci_dev_get);
 
 static struct hci_dev *hci_dev_get_srcu(int index, int *srcu_index)
 {
@@ -489,6 +490,7 @@ done:
 	hci_dev_put(hdev);
 	return err;
 }
+EXPORT_SYMBOL_GPL(hci_dev_open);
 
 int hci_dev_do_close(struct hci_dev *hdev)
 {
@@ -529,6 +531,7 @@ done:
 	hci_dev_put(hdev);
 	return err;
 }
+EXPORT_SYMBOL_GPL(hci_dev_close);
 
 static int hci_dev_do_reset(struct hci_dev *hdev)
 {
