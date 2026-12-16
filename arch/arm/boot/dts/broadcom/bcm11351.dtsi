@@ -44,6 +44,13 @@
 		      <0x3ff00100 0x100>;
 	};
 
+	twd-timer@3ff00600 {
+		compatible = "arm,cortex-a9-twd-timer";
+		reg = <0x3ff00600 0x20>;
+		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(2) |
+					  IRQ_TYPE_EDGE_RISING)>;
+	};
+
 	smc@3404c000 {
 		compatible = "brcm,bcm11351-smc", "brcm,kona-smc";
 		reg = <0x3404c000 0x400>; /* 1 KiB in SRAM */
