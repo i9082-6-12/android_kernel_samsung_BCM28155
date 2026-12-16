@@ -114,6 +114,7 @@ static irqreturn_t bcm590xx_ponkey_irq_pressed(int irq, void *data)
 {
 	struct bcm590xx_ponkey *ponkey = data;
 
+	pm_wakeup_event(ponkey->input->dev.parent, 2000);
 	input_report_key(ponkey->input, KEY_POWER, 1);
 	input_sync(ponkey->input);
 
@@ -192,11 +193,16 @@ static int bcm590xx_ponkey_probe(struct platform_device *pdev)
 	ret = bcm590xx_devm_request_irq(&pdev->dev, bcm590xx,
 					ponkey->data->release_irq,
 					bcm590xx_ponkey_irq_released, 0,
-					"ponkey-pressed", ponkey);
+					"ponkey-released", ponkey);
 	if (ret) {
-		dev_err(&pdev->dev, "Failed to request press IRQ: %d\n", ret);
+		dev_err(&pdev->dev, "Failed to request release IRQ: %d\n", ret);
 		return ret;
 	}
+
+	enable_irq_wake(regmap_irq_get_virq(bcm590xx->irq_data,
+					    ponkey->data->press_irq));
+	enable_irq_wake(regmap_irq_get_virq(bcm590xx->irq_data,
+					    ponkey->data->release_irq));
 
 	if (pdev->dev.of_node) {
 		/* Set up button press debounce */
@@ -236,6 +242,7 @@ static int bcm590xx_ponkey_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, ponkey);
+	device_init_wakeup(&pdev->dev, true);
 
 	return 0;
 
