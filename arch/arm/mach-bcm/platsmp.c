@@ -16,6 +16,7 @@
 #include <linux/sched.h>
 #include <linux/sched/clock.h>
 #include <linux/smp.h>
+#include <linux/spinlock.h>
 
 #include <asm/cacheflush.h>
 #include <asm/smp.h>
@@ -155,6 +156,57 @@ static void __init bcm_smp_prepare_cpus(unsigned int max_cpus)
  * - Wait for the secondary boot register to be re-written, which
  *   indicates the secondary core has started.
  */
+#ifdef CONFIG_HOTPLUG_CPU
+static int kona_cpu_parked[NR_CPUS];
+static int kona_cpu_release = -1;
+static DEFINE_RAW_SPINLOCK(kona_boot_lock);
+
+static void kona_secondary_init(unsigned int cpu)
+{
+	unsigned int hw_cpu = cpu_logical_map(cpu);
+
+	if (READ_ONCE(kona_cpu_release) == (int)hw_cpu) {
+		WRITE_ONCE(kona_cpu_release, -1);
+		smp_wmb();
+		raw_spin_lock(&kona_boot_lock);
+		raw_spin_unlock(&kona_boot_lock);
+	}
+}
+
+static void kona_cpu_die(unsigned int cpu)
+{
+	unsigned int hw_cpu = cpu_logical_map(cpu);
+
+	WRITE_ONCE(kona_cpu_parked[cpu], 1);
+	smp_wmb();
+
+	/*
+	 * BCM281xx secondary cores stay clock-gated in coherent WFE while
+	 * offline (e.g. during suspend-to-RAM freeze_secondary_cpus) until
+	 * kona_boot_secondary() releases them via kona_cpu_release + sev().
+	 */
+	for (;;) {
+		wfe();
+		smp_rmb();
+		if (READ_ONCE(kona_cpu_release) == (int)hw_cpu)
+			break;
+	}
+}
+
+static int kona_cpu_kill(unsigned int cpu)
+{
+	unsigned long timeout = jiffies + msecs_to_jiffies(100);
+
+	while (time_before(jiffies, timeout)) {
+		smp_rmb();
+		if (READ_ONCE(kona_cpu_parked[cpu]))
+			return 1;
+		udelay(10);
+	}
+	return 1;
+}
+#endif
+
 static int kona_boot_secondary(unsigned int cpu, struct task_struct *idle)
 {
 	void __iomem *boot_reg;
@@ -170,6 +222,29 @@ static int kona_boot_secondary(unsigned int cpu, struct task_struct *idle)
 		pr_err("bad cpu id (%u > %u)\n", cpu_id, BOOT_ADDR_CPUID_MASK);
 		return -EINVAL;
 	}
+
+#ifdef CONFIG_HOTPLUG_CPU
+	if (READ_ONCE(kona_cpu_parked[cpu])) {
+		unsigned long jtimeout;
+
+		raw_spin_lock(&kona_boot_lock);
+		WRITE_ONCE(kona_cpu_parked[cpu], 0);
+		WRITE_ONCE(kona_cpu_release, (int)cpu_id);
+		dsb(sy);
+		sev();
+
+		jtimeout = jiffies + HZ;
+		while (time_before(jiffies, jtimeout)) {
+			smp_rmb();
+			if (READ_ONCE(kona_cpu_release) == -1)
+				break;
+			udelay(10);
+		}
+		raw_spin_unlock(&kona_boot_lock);
+
+		return READ_ONCE(kona_cpu_release) != -1 ? -ENOSYS : 0;
+	}
+#endif
 
 	if (!secondary_boot_addr)
 		return -EINVAL;
@@ -320,6 +395,11 @@ static int bcm2836_boot_secondary(unsigned int cpu, struct task_struct *idle)
 static const struct smp_operations kona_smp_ops __initconst = {
 	.smp_prepare_cpus	= bcm_smp_prepare_cpus,
 	.smp_boot_secondary	= kona_boot_secondary,
+#ifdef CONFIG_HOTPLUG_CPU
+	.smp_secondary_init	= kona_secondary_init,
+	.cpu_die		= kona_cpu_die,
+	.cpu_kill		= kona_cpu_kill,
+#endif
 };
 CPU_METHOD_OF_DECLARE(bcm_smp_bcm281xx, "brcm,bcm11351-cpu-method",
 			&kona_smp_ops);
