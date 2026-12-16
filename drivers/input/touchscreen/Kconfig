@@ -254,6 +254,13 @@ config TOUCHSCREEN_CYTTSP_SPI
 	  To compile this driver as a module, choose M here: the
 	  module will be called cyttsp_spi.
 
+config TOUCHSCREEN_CYTTSP4_BAFFIN
+	tristate "Cypress TrueTouch Gen4 (TMA46x / cyttsp4) I2C Touchscreen"
+	depends on I2C
+	help
+	  Say Y or M to enable modern I2C multitouch and capacitive button
+	  support for the Cypress TMA46x (cyttsp4) panel on Samsung GT-I9082.
+
 config TOUCHSCREEN_CYTTSP5
 	tristate "Cypress TrueTouch Gen5 Touchscreen Driver"
 	depends on I2C
