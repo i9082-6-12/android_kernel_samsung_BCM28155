@@ -19,7 +19,9 @@
 #include <linux/kobject.h>
 #include <linux/extcon-provider.h>
 #include <linux/irqdomain.h>
+#include <linux/of.h>
 #include <linux/regmap.h>
+#include <linux/usb/role.h>
 
 /* FSA9480 I2C registers */
 #define FSA9480_REG_DEVID               0x01
@@ -107,6 +109,7 @@ struct fsa9480_usbsw {
 	struct device *dev;
 	struct regmap *regmap;
 	struct extcon_dev *edev;
+	struct usb_role_switch *role_sw;
 	u16 cable;
 };
 
@@ -239,6 +242,17 @@ static void fsa9480_detect_dev(struct fsa9480_usbsw *usbsw)
 	fsa9480_handle_change(usbsw, val & ~usbsw->cable, true);
 
 	usbsw->cable = val;
+
+	if (usbsw->role_sw) {
+		enum usb_role role = (val & BIT(DEV_USB_OTG)) ?
+				     USB_ROLE_HOST : USB_ROLE_DEVICE;
+		usb_role_switch_set_role(usbsw->role_sw, role);
+	}
+}
+
+static void fsa9480_role_sw_put(void *data)
+{
+	usb_role_switch_put(data);
 }
 
 static irqreturn_t fsa9480_irq_handler(int irq, void *data)
@@ -289,6 +303,17 @@ static int fsa9480_probe(struct i2c_client *client)
 		return ret;
 	}
 
+	info->role_sw = usb_role_switch_get(info->dev);
+	if (IS_ERR(info->role_sw))
+		return dev_err_probe(info->dev, PTR_ERR(info->role_sw),
+				     "failed to get usb role switch\n");
+	if (info->role_sw) {
+		ret = devm_add_action_or_reset(info->dev, fsa9480_role_sw_put,
+					       info->role_sw);
+		if (ret)
+			return ret;
+	}
+
 	info->regmap = devm_regmap_init_i2c(client, &fsa9480_regmap_config);
 	if (IS_ERR(info->regmap)) {
 		ret = PTR_ERR(info->regmap);
@@ -317,7 +342,9 @@ static int fsa9480_probe(struct i2c_client *client)
 		return ret;
 	}
 
-	device_init_wakeup(info->dev, true);
+	if (!info->dev->of_node ||
+	    of_property_read_bool(info->dev->of_node, "wakeup-source"))
+		device_init_wakeup(info->dev, true);
 	fsa9480_detect_dev(info);
 
 	return 0;
