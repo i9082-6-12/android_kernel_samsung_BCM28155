@@ -1018,4 +1018,11 @@ config FUEL_GAUGE_MM8013
 	  the state of charge, temperature, cycle count, actual and design
 	  capacity, etc.
 
+config BATTERY_BCM59056
+	tristate "Broadcom BCM59056 PMIC battery and USB charger driver"
+	depends on MFD_BCM590XX
+	help
+	  Say Y here to enable battery voltage, capacity, and USB charger
+	  monitoring on Broadcom BCM59056 PMIC platforms (e.g. Samsung GT-I9082).
+
 endif # POWER_SUPPLY
