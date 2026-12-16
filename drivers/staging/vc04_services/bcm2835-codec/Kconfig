@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0
+config VIDEO_BCM2835_CODEC
+	tristate "Broadcom VideoCore IV V4L2 M2M Hardware Codec"
+	depends on VIDEO_DEV && BCM2835_VCHIQ
+	select BCM2835_VCHIQ_MMAL
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_VMALLOC
+	help
+	  V4L2 memory-to-memory stateful video decoder and encoder driver
+	  for Broadcom VideoCore IV (BCM28155/BCM2835) via VCHIQ MMAL.
+	  Exposes hardware H.264/MPEG4/H.263/VP8 decoding and H.264/MPEG4
+	  encoding on /dev/video0 and /dev/video1 for Android v4l2_codec2.
