@@ -274,7 +274,8 @@
 					     "sdio1_sleep",
 					     "sdio2_sleep",
 					     "sdio3_sleep",
-					     "sdio4_sleep";
+					     "sdio4_sleep",
+					     "dmac_axi";
 		};
 
 		slave_ccu: slave_ccu@3e011000 {
@@ -300,7 +301,8 @@
 					     "bsc1_apb",
 					     "bsc2_apb",
 					     "bsc3_apb",
-					     "pwm_apb";
+					     "pwm_apb",
+					     "dmac_mux_apb";
 		};
 
 		ref_1m_clk: ref_1m {
@@ -440,5 +442,15 @@
 		reg = <0x3f130000 0x28>;
 		#phy-cells = <0>;
 		status = "disabled";
+	};
+
+	/* ARM PrimeCell PL330 Non-Secure DMA Controller (NONDMAC, GIC_SPI 38) */
+	dmac: dma-controller@3f003000 {
+		compatible = "arm,pl330", "arm,primecell";
+		reg = <0x3f003000 0x1000>;
+		interrupts = <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&master_ccu BCM281XX_MASTER_CCU_DMAC_AXI>;
+		clock-names = "apb_pclk";
+		#dma-cells = <1>;
 	};
 };
