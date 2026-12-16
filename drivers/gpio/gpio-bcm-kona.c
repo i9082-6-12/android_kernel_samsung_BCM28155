@@ -10,6 +10,7 @@
 #include <linux/err.h>
 #include <linux/gpio/driver.h>
 #include <linux/init.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/irqdomain.h>
 #include <linux/irqchip/chained_irq.h>
@@ -533,15 +534,24 @@ static void bcm_kona_gpio_irq_relres(struct irq_data *d)
 	gpiochip_relres_irq(&kona_gpio->gpio_chip, gpio);
 }
 
+static int bcm_kona_gpio_irq_set_wake(struct irq_data *d, unsigned int on)
+{
+	struct bcm_kona_gpio *kona_gpio = irq_data_get_irq_chip_data(d);
+	int bank_id = GPIO_BANK(d->hwirq);
+
+	return irq_set_irq_wake(kona_gpio->banks[bank_id].irq, on);
+}
+
 static struct irq_chip bcm_gpio_irq_chip = {
 	.name = "bcm-kona-gpio",
 	.irq_ack = bcm_kona_gpio_irq_ack,
 	.irq_mask = bcm_kona_gpio_irq_mask,
 	.irq_unmask = bcm_kona_gpio_irq_unmask,
 	.irq_set_type = bcm_kona_gpio_irq_set_type,
+	.irq_set_wake = bcm_kona_gpio_irq_set_wake,
 	.irq_request_resources = bcm_kona_gpio_irq_reqres,
 	.irq_release_resources = bcm_kona_gpio_irq_relres,
-	.flags = IRQCHIP_IMMUTABLE | IRQCHIP_SKIP_SET_WAKE,
+	.flags = IRQCHIP_IMMUTABLE,
 };
 
 static struct of_device_id const bcm_kona_gpio_of_match[] = {
