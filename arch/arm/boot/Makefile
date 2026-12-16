@@ -21,7 +21,7 @@ endif
 PHYS_OFFSET := $(CONFIG_PHYS_OFFSET)
 export ZRELADDR PARAMS_PHYS PHYS_OFFSET
 
-targets := Image zImage xipImage bootpImage uImage
+targets := Image zImage zImage-dtb xipImage bootpImage uImage
 
 ifeq ($(CONFIG_XIP_KERNEL),y)
 
@@ -58,6 +58,12 @@ $(obj)/compressed/vmlinux: $(obj)/Image FORCE
 
 $(obj)/zImage:	$(obj)/compressed/vmlinux FORCE
 	$(call if_changed,objcopy)
+
+quiet_cmd_cat_dtb = CAT     $@
+cmd_cat_dtb = cat $(filter-out FORCE,$^) > $@
+
+$(obj)/zImage-dtb: $(obj)/zImage $(obj)/dts/broadcom/bcm28155-samsung-i9082.dtb FORCE
+	$(call if_changed,cat_dtb)
 
 endif
 
