@@ -18,6 +18,7 @@ endif
 
 # BCM281XX
 obj-$(CONFIG_ARCH_BCM_281XX)	+= board_bcm281xx.o
+obj-$(CONFIG_SUSPEND)		+= kona_pm.o
 
 # BCM21664
 obj-$(CONFIG_ARCH_BCM_21664)	+= board_bcm21664.o
