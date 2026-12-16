@@ -6,6 +6,14 @@ config BCM2711_THERMAL
 	help
 	  Support for thermal sensors on Broadcom BCM2711 SoCs.
 
+config BCM281XX_THERMAL
+	tristate "Broadcom BCM281xx (Kona/Capri) SoC TMON thermal driver"
+	depends on ARCH_BCM_281XX || ARCH_BCM_MOBILE || COMPILE_TEST
+	depends on HAS_IOMEM && THERMAL_OF
+	help
+	  Support for the on-die Thermal Monitor (TMON) sensor on Broadcom
+	  BCM281xx (Kona/Capri) mobile SoCs such as BCM28155.
+
 config BCM2835_THERMAL
 	tristate "Thermal sensors on bcm2835 SoC"
 	depends on ARCH_BCM2835 || COMPILE_TEST
