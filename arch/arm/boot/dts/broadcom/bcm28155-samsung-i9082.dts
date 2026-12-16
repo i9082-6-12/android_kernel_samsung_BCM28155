@@ -1,0 +1,776 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Complete Modern Device Tree for Samsung Galaxy Grand Duos (GT-I9082 / baffin).
+ * Broadcom BCM28155 (Capri / Kona family) on ACK 6.12.
+ *
+ * Hardware pins, I2C buses, IRQs, and memory map verified against live GT-I9082
+ * hardware (I9082XXUBNI2) and Broadcom CAPRI_SS_BAFFIN RDB/board definitions.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/clock/bcm281xx.h>
+
+#include "bcm11351.dtsi"
+
+/ {
+	model = "Samsung Galaxy Grand Duos (GT-I9082)";
+	compatible = "samsung,baffin", "brcm,bcm28155", "brcm,bcm11351";
+	chassis-type = "handset";
+
+	aliases {
+		serial0 = &uartb;  /* Debug console (/dev/ttyS0) */
+		serial2 = &uartb3; /* Bluetooth BCM4334 (/dev/ttyS2) */
+		serial3 = &uartb4; /* GPS BCM47511 (/dev/ttyS3) */
+		mmc0 = &sdio2;     /* Internal eMMC */
+		mmc1 = &sdio4;     /* External microSD */
+		mmc2 = &sdio1;     /* Broadcom BCM4334 Wi-Fi SDIO */
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "androidboot.hardware=capri androidboot.boot_devices=3f190000.mmc androidboot.selinux=permissive androidboot.init_fatal_panic=true firmware_class.path=/vendor/firmware printk.devkmsg=on ramoops.mem_address=0xde940000 ramoops.mem_size=0x80000 ramoops.console_size=0x40000 ramoops.record_size=0x20000 ramoops.pmsg_size=0x10000 ramoops.mem_type=1 panic=5";
+	};
+
+	firmware {
+		android {
+			compatible = "android,firmware";
+			boot_devices = "3f190000.mmc";
+		};
+	};
+
+	/*
+	 * AP SDRAM starts at 0xA2000000 (832 MiB) on GT-I9082;
+	 * 0xCB000000-0xD5FFFFFF (176 MiB) is shared VideoCore CMA pool.
+	 * 0xD6000000-0xDFFFFFFF (160 MiB) is dedicated VideoCore DDR + firmware
+	 * (with Samsung sec_log at 0xDE900000; ramoops uses 0xDE940000-0xDE9BFFFF).
+	 */
+	memory@a2000000 {
+		device_type = "memory";
+		reg = <0xa2000000 0x34000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0xcb000000 0x0b000000>;
+			linux,cma-default;
+		};
+	};
+
+	/* Broadcom Kona VideoCore IV VCHIQ IPC (ARM master, VC DDR slots) */
+	vchiq: vchiq@34005000 {
+		compatible = "brcm,bcm28155-vchiq";
+		reg = <0x34005000 0x1000>;
+		interrupts = <GIC_SPI 17 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vc_camera_pins>;
+		brcm,vc-mem-phys = <0xc0000000>;
+		brcm,vc-mem-base = <0x0b000000>;
+		brcm,vc-mem-load = <0x1f000000>;
+		brcm,vc-mem-size = <0x15000000>;
+	};
+
+	/* VideoCore IV Kona DRM/KMS ('FBUF') & V3D-over-VCHIQ ('KHST'/'KHAB') */
+	vc-kona-drm {
+		compatible = "brcm,bcm28155-vc-drm";
+		brcm,width = <480>;
+		brcm,height = <800>;
+	};
+
+	/* Broadcom Capri CAPH Audio Subsystem + BCM59056 Amps + Analog Mic + SSP4 FM I2S */
+	caph-audio {
+		compatible = "brcm,bcm28155-caph-audio";
+		reg = <0x35020000 0x8000>,
+		      <0x3502d000 0x1000>,
+		      <0x3502e000 0x1000>,
+		      <0x3502f000 0x800>,
+		      <0x3502c000 0x1000>,
+		      <0x34000000 0x1000>,
+		      <0x3500e000 0x1000>,
+		      <0x35028000 0x800>;
+		reg-names = "audioh", "cfifo", "aadmac", "ssasw", "srcmixer",
+			    "khub_clk", "aci", "ssp4";
+		clocks = <&aon_ccu BCM281XX_AON_CCU_ACI_APB>;
+		clock-names = "aci";
+		interrupts = <GIC_SPI 124 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ssp4_fm_pins>;
+		brcm,pmu = <&pmu>;
+	};
+
+	/* Broadcom BCM4334 FM Radio V4L2 Tuner (HCI vendor 0xFC15 + SSP4 I2S audio) */
+	fm-radio {
+		compatible = "brcm,bcm4334-fm";
+	};
+
+	/*
+	 * Broadcom BCM28155 Capri Cellular Modem / FUSE IPC / Dual-SIM Subsystem.
+	 * CP RAM + DSP + AP-CP IPC shared memory reside in 0xA0000000-0xA1FFFFFF
+	 * (32 MiB reserved below Linux AP SDRAM at 0xA2000000).
+	 * Doorbell AP->CP: BINTC ISWIR0 (0x3A050020) bit 11 (BMIRQ11 / IRQ_IPC_A2C).
+	 * Doorbell CP->AP: GIC_SPI 167 (IRQ_IPC_C2A=199), cleared via BINTC ISWIR1_CLR bit 23 (BMIRQ55).
+	 */
+	modem: modem@3a050000 {
+		compatible = "brcm,bcm28155-modem";
+		reg = <0x3a050000 0x1000>,
+		      <0x3a004000 0x1000>,
+		      <0x3ac00000 0x1000>,
+		      <0x3ad00000 0x1000>,
+		      <0xa1d00000 0x00300000>,
+		      <0xa0100000 0x00080000>,
+		      <0xa0180000 0x00010000>;
+		reg-names = "bintc", "bmodem_syscfg", "modem_itcm",
+			    "modem_dtcm", "ipc_shm", "parm_ind", "parm_dep";
+		interrupts = <GIC_SPI 167 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "ipc_c2a";
+		pinctrl-names = "default";
+		pinctrl-0 = <&sim1_pins &sim2_pins &modem_rf_pins>;
+		sim1-supply = <&simldo1_reg>;
+		sim2-supply = <&simldo2_reg>;
+	};
+
+	/* Broadcom Kona 3.5mm Earjack Detect (GPIO 12) + ACI/AUXMIC Multi-Button ADC */
+	headset: headset@3500e000 {
+		compatible = "brcm,bcm28155-headset", "brcm,kona-headset";
+		reg = <0x3500e000 0x1000>;
+		clocks = <&aon_ccu BCM281XX_AON_CCU_ACI_APB>;
+		clock-names = "aci";
+		interrupts = <GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 132 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 123 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "comp1", "comp2", "comp2-inv";
+		pinctrl-names = "default";
+		pinctrl-0 = <&headset_pins>;
+		detect-gpios = <&gpio 12 GPIO_ACTIVE_LOW>;
+		micbias-supply = <&audldo_reg>;
+	};
+
+	/* KPROC CPUFreq (312 / 600 / 800 / 1200 MHz) */
+	cpufreq@3fe00000 {
+		compatible = "brcm,bcm28155-cpufreq";
+		reg = <0x3fe00000 0x1000>;
+	};
+
+	/* Broadcom Kona Hardware RNG (SEC_RNG_BASE_ADDR = 0x3E602000) */
+	rng@3e602000 {
+		compatible = "brcm,bcm5301x-rng";
+		reg = <0x3e602000 0x20>;
+	};
+
+	/* Physical Buttons */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_keys_pins>;
+
+		key-home {
+			label = "Home";
+			gpios = <&gpio 63 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_HOME>;
+			debounce-interval = <64>;
+			wakeup-source;
+		};
+
+		key-volume-up {
+			label = "Volume Up";
+			gpios = <&gpio 125 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <64>;
+		};
+
+		key-volume-down {
+			label = "Volume Down";
+			gpios = <&gpio 62 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <64>;
+		};
+	};
+
+	/* Kinetic KTD3102 LCD Backlight (ExpressWire CTRL = GPIO 135, PWM/EN = GPIO 144) */
+	backlight: backlight {
+		compatible = "kinetic,ktd3102";
+		pinctrl-names = "default";
+		pinctrl-0 = <&backlight_pins>;
+		enable-gpios = <&gpio 135 GPIO_ACTIVE_HIGH>;
+		pwm-gpios = <&gpio 144 GPIO_ACTIVE_HIGH>;
+		max-brightness = <23>;
+		default-brightness = <16>;
+	};
+
+	/* Capacitive Touchkey LED (GPIO 130) & Rear Camera LED Torch (GPIO 13, EN=GPIO 9 low) */
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_leds_pins>;
+
+		led-button-backlight {
+			label = "button-backlight";
+			gpios = <&gpio 130 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+
+		led-torch {
+			label = "torch-light";
+			gpios = <&gpio 13 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+	};
+
+	/* Broadcom BCM47511 GPS Power Enable (GPS_REG_ON = GPIO 99) */
+	rfkill-gps {
+		compatible = "rfkill-gpio";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gps_ctrl_pins>;
+		label = "gps";
+		radio-type = "gps";
+		shutdown-gpios = <&gpio 99 GPIO_ACTIVE_HIGH>;
+	};
+
+	/* Vibrator Motor driven by BCM59056 vibldo */
+	vibrator {
+		compatible = "regulator-haptic";
+		haptic-supply = <&vibldo_reg>;
+		min-microvolt = <1800000>;
+		max-microvolt = <3300000>;
+	};
+
+	/* Wi-Fi GPIO Power Regulator (WL_REG_ON = GPIO 103) */
+	wl_reg: regulator-gpio-wlan {
+		compatible = "regulator-fixed";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_reg_pins>;
+		regulator-name = "WL_REG_ON";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		startup-delay-us = <100000>;
+		gpio = <&gpio 103 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/* Proximity Sensor LED Power (GPIO 122) */
+	prox_led_reg: regulator-gpio-prox-led {
+		compatible = "regulator-fixed";
+		pinctrl-names = "default";
+		pinctrl-0 = <&prox_led_pins>;
+		regulator-name = "PROX_LED_EN";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		gpio = <&gpio 122 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/* I2C-GPIO Bus 8: FSA9485 MUIC (SDA=131, SCL=132, INT=100) */
+	i2c-musb {
+		compatible = "i2c-gpio";
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2c_muic_pins>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		sda-gpios = <&gpio 131 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 132 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+
+		muic: muic@25 {
+			compatible = "fcs,fsa9480";
+			reg = <0x25>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&muic_irq_pins>;
+			interrupt-parent = <&gpio>;
+			interrupts = <100 IRQ_TYPE_EDGE_FALLING>;
+			wakeup-source;
+
+			port {
+				muic_usb_ep: endpoint {
+					remote-endpoint = <&dwc2_usb_ep>;
+				};
+			};
+		};
+	};
+
+	/* I2C-GPIO Bus 5: Sharp GP2AP030 Proximity/ALS (SDA=116, SCL=115, INT=59) */
+	i2c-sensor-prox {
+		compatible = "i2c-gpio";
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2c_prox_pins>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		sda-gpios = <&gpio 116 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 115 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <3>;
+
+		proximity@39 {
+			compatible = "sharp,gp2ap020a00f";
+			reg = <0x39>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&prox_irq_pins>;
+			interrupt-parent = <&gpio>;
+			interrupts = <59 IRQ_TYPE_EDGE_FALLING>;
+			vled-supply = <&prox_led_reg>;
+		};
+	};
+
+	/* I2C-GPIO Bus 6: Yamaha YAS532 Magnetometer (SDA=137, SCL=179) */
+	i2c-sensor-mag {
+		compatible = "i2c-gpio";
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2c_mag_pins>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		sda-gpios = <&gpio 137 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 179 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+
+		magnetometer@2e {
+			compatible = "yamaha,yas532";
+			reg = <0x2e>;
+		};
+	};
+};
+
+/* Hardware I2C Bus 0 (BSC1): MPU6050 Accel + Gyro @ 0x68 (IRQ GPIO 121) */
+&bsc1 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	imu@68 {
+		compatible = "invensense,mpu6050";
+		reg = <0x68>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&imu_irq_pins>;
+		interrupt-parent = <&gpio>;
+		interrupts = <121 IRQ_TYPE_EDGE_RISING>;
+		vdd-supply = <&mmcldo2_reg>;
+		vddio-supply = <&iosr1_reg>;
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "-1";
+	};
+};
+
+/* Hardware I2C Bus 1 (BSC2): Cypress TMA46x (cyttsp4) Touchscreen @ 0x24 */
+&bsc2 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@24 {
+		compatible = "cypress,cyttsp4-i2c";
+		reg = <0x24>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_irq_pins>;
+		interrupt-parent = <&gpio>;
+		interrupts = <2 IRQ_TYPE_EDGE_FALLING>;
+		vdd-supply = <&gpldo5_reg>;
+		avdd-supply = <&gpldo6_reg>;
+		touchscreen-size-x = <480>;
+		touchscreen-size-y = <800>;
+	};
+};
+
+&bsc3 {
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
+/* Hold rear camera flash EN (GPIO 9) LOW so GPIO 13 controls steady torch mode */
+&gpio {
+	cam-flash-en-hog {
+		gpio-hog;
+		gpios = <9 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "CAM_FLASH_EN";
+	};
+};
+
+/* PMU I2C Bus: Broadcom BCM59056 PMIC (Regulators + PMMODE Deep Sleep + Ponkey + RTC + Poweroff) */
+&pmu_bsc {
+	clock-frequency = <100000>;
+	status = "okay";
+
+	pmu: pmu@8 {
+		compatible = "brcm,bcm59056";
+		reg = <0x08>;
+		interrupts = <GIC_SPI 215 IRQ_TYPE_LEVEL_HIGH>;
+		system-power-controller;
+		extcon = <&muic>;
+
+		regulators {
+			camldo1_reg: camldo1 {
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			camldo2_reg: camldo2 {
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-always-on;
+			};
+
+			gpldo2_reg: gpldo2 {
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-boot-on;
+			};
+
+			/* Touchscreen VDD + Touchkey VDD (2.8V) */
+			gpldo5_reg: gpldo5 {
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			/* Touchscreen AVDD (3.3V) */
+			gpldo6_reg: gpldo6 {
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			mmcldo2_reg: mmcldo2 {
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-boot-on;
+			};
+
+			sdldo_reg: sdldo {
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+			};
+
+			sdxldo_reg: sdxldo {
+				regulator-min-microvolt = <2700000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			usbldo_reg: usbldo {
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			vibldo_reg: vibldo {
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			iosr1_reg: iosr1 {
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			iosr2_reg: iosr2 {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			csr_reg: csr {
+				regulator-min-microvolt = <700000>;
+				regulator-max-microvolt = <1440000>;
+				regulator-always-on;
+			};
+
+			msr_reg: msr {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			sdsr1_reg: sdsr1 {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			sdsr2_reg: sdsr2 {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			vsr_reg: vsr {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			rfldo_reg: rfldo {
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			audldo_reg: audldo {
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			/* Dual-SIM LDOs (1.8V / 3.0V controlled by Broadcom SysRPC) */
+			simldo1_reg: simldo1 {
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3000000>;
+			};
+
+			simldo2_reg: simldo2 {
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3000000>;
+			};
+		};
+	};
+};
+
+&pinctrl {
+	gpio_keys_pins: gpio-keys-pins {
+		pins = "kp_col_ip_1", "kp_col_ip_2", "mphi_hwr_n";
+		function = "alt4";
+		bias-pull-up;
+		input-schmitt-enable;
+	};
+
+	backlight_pins: backlight-pins {
+		pins = "mphi_run1", "mphi_data_1";
+		function = "alt4";
+	};
+
+	gpio_leds_pins: gpio-leds-pins {
+		pins = "mphi_data_15", "gpio09", "gpio13";
+		function = "alt4";
+	};
+
+	headset_pins: headset-pins {
+		pins = "gpio12";
+		function = "alt4";
+		bias-pull-up;
+		input-schmitt-enable;
+	};
+
+	ts_irq_pins: ts-irq-pins {
+		pins = "gpio02";
+		function = "alt4";
+		bias-pull-up;
+		input-schmitt-enable;
+	};
+
+	sdio4_cd_pins: sdio4-cd-pins {
+		pins = "kp_col_ip_3";
+		function = "alt4";
+		bias-pull-up;
+		input-schmitt-enable;
+	};
+
+	wlan_reg_pins: wlan-reg-pins {
+		pins = "ssp2_txd_1";
+		function = "alt4";
+	};
+
+	gps_ctrl_pins: gps-ctrl-pins {
+		pins = "ssp2_clk";
+		function = "alt4";
+	};
+
+	bt_ctrl_pins: bt-ctrl-pins {
+		pins = "ssp2_fs_1", "ssp2_fs_2", "ssp2_fs_3";
+		function = "alt4";
+	};
+
+	muic_irq_pins: muic-irq-pins {
+		pins = "ssp2_rxd_0";
+		function = "alt4";
+		bias-pull-up;
+		input-schmitt-enable;
+	};
+
+	i2c_muic_pins: i2c-muic-pins {
+		pins = "mphi_data_14", "mphi_data_13";
+		function = "alt4";
+	};
+
+	prox_irq_pins: prox-irq-pins {
+		pins = "kp_row_op_2";
+		function = "alt4";
+		bias-pull-up;
+		input-schmitt-enable;
+	};
+
+	prox_led_pins: prox-led-pins {
+		pins = "mphi_run0";
+		function = "alt4";
+	};
+
+	i2c_prox_pins: i2c-prox-pins {
+		pins = "ssp5_rxd", "ssp5_txd";
+		function = "alt4";
+	};
+
+	imu_irq_pins: imu-irq-pins {
+		pins = "mphi_data_10";
+		function = "alt4";
+	};
+
+	i2c_mag_pins: i2c-mag-pins {
+		pins = "mphi_hat1", "clkreq_in_1";
+		function = "alt4";
+	};
+
+	vc_camera_pins: vc-camera-pins {
+		pins = "gpio10", "gpio11", "kp_row_op_1", "mphi_data_12",
+		       "mphi_data_11", "mphi_data_7", "mphi_data_0";
+		function = "alt4";
+	};
+
+	uartb3_bt_pins: uartb3-bt-pins {
+		pins = "uartb3_urxd", "uartb3_utxd", "uartb3_urts", "uartb3_ucts";
+		function = "alt1";
+	};
+
+	uartb4_gps_pins: uartb4-gps-pins {
+		pins = "uartb4_urxd", "uartb4_utxd", "uartb4_urts", "uartb4_ucts";
+		function = "alt1";
+	};
+
+	/* BCM4334 FM Radio I2S audio connected to Capri SSP4 */
+	ssp4_fm_pins: ssp4-fm-pins {
+		pins = "ssp4_fs", "ssp4_clk", "ssp4_rxd", "ssp4_txd";
+		function = "alt1";
+	};
+
+	/* Dual-SIM interfaces (SIM1 + SIM2) */
+	sim1_pins: sim1-pins {
+		pins = "sim_resetn", "sim_clk", "sim_data", "sim_det";
+		function = "alt1";
+	};
+
+	sim2_pins: sim2-pins {
+		pins = "sim2_resetn", "sim2_clk", "sim2_data", "sim2_det";
+		function = "alt1";
+	};
+
+	/* Capri Cellular Modem RF & Baseband control pins */
+	modem_rf_pins: modem-rf-pins {
+		pins = "mdmgpio0", "mdmgpio1", "mdmgpio2", "mdmgpio3",
+		       "mdmgpio4", "mdmgpio5", "mdmgpio6", "mdmgpio7",
+		       "mdmgpio8", "adcsync", "gps_pablank", "txpwrind",
+		       "gps_tmark", "gpen13", "gpen14", "gpen15",
+		       "sri_c", "sri_d", "sri_e", "rfst2g_mtsloten3g",
+		       "txdata3g0", "rtxdata2g_txdata3g1";
+		function = "alt1";
+	};
+};
+
+&pwm {
+	status = "okay";
+};
+
+/* Wi-Fi SDIO (Broadcom BCM4334 -> mainline brcmfmac) */
+&sdio1 {
+	non-removable;
+	keep-power-in-suspend;
+	no-1-8-v;
+	bus-width = <4>;
+	max-frequency = <50000000>;
+	vmmc-supply = <&wl_reg>;
+	vqmmc-supply = <&iosr1_reg>;
+	status = "okay";
+
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	brcmf: wifi@1 {
+		compatible = "brcm,bcm4329-fmac";
+		reg = <1>;
+		/*
+		 * Use native SDIO in-band IRQ: gpio-bcm-kona only supports
+		 * edge triggers, whereas brcmfmac OOB IRQ requires level.
+		 */
+	};
+};
+
+/* Internal eMMC (8-bit) */
+&sdio2 {
+	non-removable;
+	bus-width = <8>;
+	max-frequency = <52000000>;
+	vmmc-supply = <&camldo1_reg>;
+	vqmmc-supply = <&iosr1_reg>;
+	status = "okay";
+};
+
+/* External microSD */
+&sdio4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdio4_cd_pins>;
+	bus-width = <4>;
+	max-frequency = <48000000>;
+	cd-gpios = <&gpio 64 GPIO_ACTIVE_LOW>;
+	vmmc-supply = <&sdldo_reg>;
+	vqmmc-supply = <&sdxldo_reg>;
+	status = "okay";
+};
+
+/* Serial Console */
+&uartb {
+	status = "okay";
+};
+
+/* Bluetooth UART (BCM4334 serdev -> mainline hci_bcm) */
+&uartb3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uartb3_bt_pins>;
+	uart-has-rtscts;
+	status = "okay";
+
+	bluetooth {
+		compatible = "brcm,bcm4334-bt";
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_ctrl_pins>;
+		max-speed = <3000000>;
+		local-bd-address = [ 82 90 15 28 00 02 ];
+		shutdown-gpios = <&gpio 98 GPIO_ACTIVE_HIGH>;
+		device-wakeup-gpios = <&gpio 97 GPIO_ACTIVE_LOW>;
+		host-wakeup-gpios = <&gpio 96 GPIO_ACTIVE_LOW>;
+	};
+};
+
+/* GPS UART (Broadcom BCM47511 on /dev/ttyS3, GPS_REG_ON = GPIO 99) */
+&uartb4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uartb4_gps_pins>;
+	uart-has-rtscts;
+	status = "okay";
+};
+
+/* USB OTG DRD (Broadcom Kona HSOTG + full PHY + FSA9485 MUIC role switch) */
+&usbotg {
+	compatible = "brcm,kona-hsotg", "snps,dwc2";
+	vusb_d-supply = <&usbldo_reg>;
+	vusb_a-supply = <&iosr1_reg>;
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	g-rx-fifo-size = <1064>;
+	g-np-tx-fifo-size = <32>;
+	g-tx-fifo-size = <190 190 190 190 190 190 190 190
+			  190 190 190 190 190 190 190>;
+	status = "okay";
+
+	port {
+		dwc2_usb_ep: endpoint {
+			remote-endpoint = <&muic_usb_ep>;
+		};
+	};
+};
+
+&usbphy {
+	clocks = <&master_ccu BCM281XX_MASTER_CCU_USB_OTG_AHB>;
+	clock-names = "otg";
+	status = "okay";
+};
