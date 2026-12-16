@@ -506,4 +506,15 @@ config RADIO_ZOLTRIX_PORT
 
 endif # V4L_RADIO_ISA_DRIVERS
 
+config RADIO_BCM4334
+	tristate "Broadcom BCM4334 FM Radio over Bluetooth HCI"
+	depends on VIDEO_DEV && BT
+	help
+	  Say Y or M here to enable the Broadcom BCM4334 FM radio V4L2 tuner
+	  driver using Bluetooth HCI vendor commands (opcode 0xFC15) with I2S
+	  audio output.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called radio-bcm4334.
+
 endif # RADIO_ADAPTERS
