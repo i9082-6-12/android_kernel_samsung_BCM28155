@@ -173,7 +173,7 @@
 		status = "disabled";
 	};
 
-	pinctrl@35004800 {
+	pinctrl: pinctrl@35004800 {
 		compatible = "brcm,bcm11351-pinctrl";
 		reg = <0x35004800 0x430>;
 	};
@@ -254,7 +254,8 @@
 					     "pmu_bsc",
 					     "pmu_bsc_var",
 					     "hub_timer_apb",
-					     "pmu_bsc_apb";
+					     "pmu_bsc_apb",
+					     "aci_apb";
 		};
 
 		master_ccu: master_ccu@3f001000 {
