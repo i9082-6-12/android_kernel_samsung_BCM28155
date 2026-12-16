@@ -159,4 +159,10 @@ esac
 # decompression in the preboot code is done in single-call mode.
 # Thus the dictionary size doesn't affect the memory requirements
 # of the preboot decompressor at all.
+# Some hermetic prebuilt xz binaries (e.g. Android build-tools) omit BCJ filters;
+# fall back cleanly to plain LZMA2 when the requested BCJ filter is unavailable.
+if [ -n "$BCJ" ] && ! $XZ --check=crc32 --threads=1 $BCJ --lzma2=$LZMA2OPTS,dict=1MiB </dev/null >/dev/null 2>&1; then
+	BCJ=
+fi
+
 exec $XZ --check=crc32 --threads=1 $BCJ --lzma2=$LZMA2OPTS,dict=128MiB
