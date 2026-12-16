@@ -270,3 +270,10 @@ config ARM_PXA2xx_CPUFREQ
 	  This add the CPUFreq driver support for Intel PXA2xx SOCs.
 
 	  If in doubt, say N.
+
+config ARM_BCM281XX_CPUFREQ
+	tristate "Broadcom BCM281xx (Kona/Capri) CPUFreq driver"
+	depends on ARCH_BCM_281XX || COMPILE_TEST
+	help
+	  This adds CPUFreq support for Broadcom BCM28155/BCM281xx SoCs
+	  scaling via the KPROC clock manager.
