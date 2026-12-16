@@ -81,24 +81,16 @@ struct bcm590xx_rtc {
 	const struct bcm590xx_rtc_data *data;
 
 	int alarm_irq;
-	int sec_irq;
 	int adj_irq;
+	bool alarm_enabled;
 };
-
-static irqreturn_t bcm590xx_rtc_sec_irq_handler(int irq, void *data)
-{
-	struct bcm590xx_rtc *rtc = data;
-
-	rtc_update_irq(rtc->rtc_dev, 1, RTC_UF);
-
-	return IRQ_HANDLED;
-}
 
 static irqreturn_t bcm590xx_rtc_alarm_irq_handler(int irq, void *data)
 {
 	struct bcm590xx_rtc *rtc = data;
 
-	rtc_update_irq(rtc->rtc_dev, 1, RTC_AF);
+	pm_wakeup_event(rtc->rtc_dev->dev.parent, 2000);
+	rtc_update_irq(rtc->rtc_dev, 1, RTC_IRQF | RTC_AF);
 
 	return IRQ_HANDLED;
 }
@@ -199,6 +191,8 @@ static irqreturn_t bcm590xx_rtc_adj_irq_handler(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static int bcm590xx_rtc_alarm_irq_enable(struct device *dev, unsigned int enabled);
+
 static int bcm590xx_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 {
 	struct bcm590xx_rtc *rtc = dev_get_drvdata(dev);
@@ -206,10 +200,13 @@ static int bcm590xx_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 
 	ret = _bcm590xx_read_time_from_reg(rtc, rtc->data->alarm_base_reg,
 					   &alrm->time);
-	if (ret)
+	if (ret) {
 		dev_err(dev, "Failed to read alarm time regs: %d\n", ret);
+		return ret;
+	}
 
-	return ret;
+	alrm->enabled = rtc->alarm_enabled;
+	return 0;
 }
 
 static int bcm590xx_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alrm)
@@ -219,35 +216,33 @@ static int bcm590xx_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 
 	ret = _bcm590xx_write_time_to_reg(rtc, rtc->data->alarm_base_reg,
 					  &alrm->time);
-	if (ret)
+	if (ret) {
 		dev_err(dev, "Failed to write alarm time regs: %d\n", ret);
+		return ret;
+	}
 
-	return ret;
+	return bcm590xx_rtc_alarm_irq_enable(dev, alrm->enabled);
 }
 
 static int bcm590xx_rtc_alarm_irq_enable(struct device *dev, unsigned int enabled)
 {
 	struct bcm590xx_rtc *rtc = dev_get_drvdata(dev);
-	int ret;
+
+	if (rtc->alarm_irq < 0)
+		return -EINVAL;
 
 	if (enabled) {
-		ret = bcm590xx_devm_request_irq(dev, rtc->mfd,
-						rtc->data->alarm_irq,
-						bcm590xx_rtc_alarm_irq_handler,
-						0, "rtc", rtc);
-
-		if (ret) {
-			dev_err(dev, "Failed to request alarm IRQ: %d\n", ret);
-			return ret;
+		if (!rtc->alarm_enabled) {
+			enable_irq(rtc->alarm_irq);
+			enable_irq_wake(rtc->alarm_irq);
+			rtc->alarm_enabled = true;
 		}
-
-		rtc->alarm_irq = ret;
 	} else {
-		if (rtc->alarm_irq < 0)
-			return 0;
-
-		devm_free_irq(dev, rtc->alarm_irq, rtc);
-		rtc->alarm_irq = -1;
+		if (rtc->alarm_enabled) {
+			disable_irq_wake(rtc->alarm_irq);
+			disable_irq(rtc->alarm_irq);
+			rtc->alarm_enabled = false;
+		}
 	}
 
 	return 0;
@@ -322,28 +317,39 @@ static int bcm590xx_rtc_probe(struct platform_device *pdev)
 		bcm590xx_rtc_set_time(&pdev->dev, &init_time);
 	}
 
-	/* Alarm IRQ is requested in bcm590xx_rtc_alarm_irq_enable */
-	rtc->alarm_irq = -1;
+	/*
+	 * Request alarm IRQ once with IRQF_NO_AUTOEN so alarm_irq_enable can
+	 * cleanly toggle enable_irq/enable_irq_wake without reallocating IRQs
+	 * during suspend. Do NOT request RTC_SEC permanently (1 Hz wakeup).
+	 */
+	rtc->alarm_irq = regmap_irq_get_virq(bcm590xx->irq_data,
+					     rtc->data->alarm_irq);
+	if (rtc->alarm_irq < 0) {
+		dev_err(&pdev->dev, "Failed to map alarm IRQ: %d\n",
+			rtc->alarm_irq);
+		return rtc->alarm_irq;
+	}
 
-	rtc->sec_irq = bcm590xx_devm_request_irq(&pdev->dev, bcm590xx,
-						 rtc->data->sec_irq,
-						 bcm590xx_rtc_sec_irq_handler,
-						 0, "rtc-sec", rtc);
-	if (rtc->sec_irq < 0) {
-		dev_err(&pdev->dev, "Failed to request second update IRQ: %d\n",
-			rtc->sec_irq);
-		return rtc->sec_irq;
+	ret = devm_request_threaded_irq(&pdev->dev, rtc->alarm_irq, NULL,
+					bcm590xx_rtc_alarm_irq_handler,
+					IRQF_ONESHOT | IRQF_NO_AUTOEN,
+					"rtc-alarm", rtc);
+	if (ret) {
+		dev_err(&pdev->dev, "Failed to request alarm IRQ: %d\n", ret);
+		return ret;
 	}
 
 	rtc->adj_irq = bcm590xx_devm_request_irq(&pdev->dev, bcm590xx,
 						 rtc->data->adj_irq,
 						 bcm590xx_rtc_adj_irq_handler,
-						 0, "rtc-sec", rtc);
+						 0, "rtc-adj", rtc);
 	if (rtc->adj_irq < 0) {
 		dev_err(&pdev->dev, "Failed to request adjustment IRQ: %d\n",
 			rtc->adj_irq);
 		return rtc->adj_irq;
 	}
+
+	device_init_wakeup(&pdev->dev, true);
 
 	rtc->rtc_dev->ops = &bcm590xx_rtc_ops;
 	ret = devm_rtc_register_device(rtc->rtc_dev);
