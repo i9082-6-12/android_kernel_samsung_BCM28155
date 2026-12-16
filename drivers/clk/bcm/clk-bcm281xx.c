@@ -64,20 +64,30 @@ static struct peri_clk_data pmu_bsc_var_data = {
 
 static struct bus_clk_data hub_timer_apb_data = {
 	.policy		= POLICY(0x0010, 6),
-	.gate		= HW_SW_GATE(0x0414, 18, 3, 2),
+	.gate		= HW_SW_GATE(0x0414, 18, 2, 3),
 	.hyst		= HYST(0x0414, 10, 11),
 };
 
 static struct bus_clk_data pmu_bsc_apb_data = {
 	.policy		= POLICY(0x0010, 8),
-	.gate		= HW_SW_GATE(0x0418, 18, 3, 2),
+	.gate		= HW_SW_GATE(0x0418, 18, 2, 3),
 	.hyst		= HYST(0x0418, 10, 11),
 };
 
-#define BCM281XX_AON_CCU_CLK_COUNT	(BCM281XX_AON_CCU_PMU_BSC_APB + 1)
+static struct bus_clk_data aci_apb_data = {
+	.policy		= POLICY(0x0010, 18),
+	.gate		= HW_SW_GATE(0x0478, 16, 0, 1),
+	.hyst		= HYST(0x0478, 8, 9),
+};
+
+#define BCM281XX_AON_CCU_CLK_COUNT	(BCM281XX_AON_CCU_ACI_APB + 1)
 
 static struct ccu_data aon_ccu_data = {
 	BCM281XX_CCU_COMMON(aon, AON),
+	.policy		= {
+		.enable		= CCU_LVM_EN(0x0034, 0),
+		.control	= CCU_POLICY_CTL(0x000c, 0, 1, 2),
+	},
 	.kona_clks	= {
 		[BCM281XX_AON_CCU_HUB_TIMER] =
 			KONA_CLK(aon, hub_timer, peri),
@@ -89,6 +99,8 @@ static struct ccu_data aon_ccu_data = {
 			KONA_CLK(aon, hub_timer_apb, bus),
 		[BCM281XX_AON_CCU_PMU_BSC_APB] =
 			KONA_CLK(aon, pmu_bsc_apb, bus),
+		[BCM281XX_AON_CCU_ACI_APB] =
+			KONA_CLK(aon, aci_apb, bus),
 		[BCM281XX_AON_CCU_CLK_COUNT] = LAST_KONA_CLK,
 	},
 };
@@ -96,6 +108,7 @@ static struct ccu_data aon_ccu_data = {
 /* Hub CCU */
 
 static struct peri_clk_data tmon_1m_data = {
+	.policy		= POLICY(0x0048, 25),
 	.gate		= HW_SW_GATE(0x04a4, 18, 2, 3),
 	.clocks		= CLOCKS("ref_crystal",
 				 "frac_1m"),
@@ -103,13 +116,25 @@ static struct peri_clk_data tmon_1m_data = {
 	.trig		= TRIGGER(0x0e84, 1),
 };
 
-#define BCM281XX_HUB_CCU_CLK_COUNT	(BCM281XX_HUB_CCU_TMON_1M + 1)
+static struct bus_clk_data tmon_apb_data = {
+	.policy		= POLICY(0x0048, 25),
+	.gate		= HW_SW_GATE(0x04a4, 16, 0, 1),
+	.hyst		= HYST(0x04a4, 8, 9),
+};
+
+#define BCM281XX_HUB_CCU_CLK_COUNT	(BCM281XX_HUB_CCU_TMON_APB + 1)
 
 static struct ccu_data hub_ccu_data = {
 	BCM281XX_CCU_COMMON(hub, HUB),
+	.policy		= {
+		.enable		= CCU_LVM_EN(0x0034, 0),
+		.control	= CCU_POLICY_CTL(0x000c, 0, 1, 2),
+	},
 	.kona_clks	= {
 		[BCM281XX_HUB_CCU_TMON_1M] =
 			KONA_CLK(hub, tmon_1m, peri),
+		[BCM281XX_HUB_CCU_TMON_APB] =
+			KONA_CLK(hub, tmon_apb, bus),
 		[BCM281XX_HUB_CCU_CLK_COUNT] = LAST_KONA_CLK,
 	},
 };
@@ -206,56 +231,56 @@ static struct peri_clk_data hsic2_12m_data = {
 
 static struct bus_clk_data sdio1_ahb_data = {
 	.policy		= POLICY(0x0010, 6),
-	.gate		= HW_SW_GATE(0x0358, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0358, 16, 0, 1),
 };
 
 static struct bus_clk_data sdio2_ahb_data = {
 	.policy		= POLICY(0x0010, 5),
-	.gate		= HW_SW_GATE(0x035c, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x035c, 16, 0, 1),
 };
 
 static struct bus_clk_data sdio3_ahb_data = {
 	.policy		= POLICY(0x0010, 3),
-	.gate		= HW_SW_GATE(0x0364, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0364, 16, 0, 1),
 };
 
 static struct bus_clk_data sdio4_ahb_data = {
 	.policy		= POLICY(0x0010, 4),
-	.gate		= HW_SW_GATE(0x0360, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0360, 16, 0, 1),
 };
 
 static struct bus_clk_data usb_ic_ahb_data = {
 	.policy		= POLICY(0x0010, 9),
-	.gate		= HW_SW_GATE(0x0354, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0354, 16, 0, 1),
 };
 
 /* also called usbh_ahb */
 static struct bus_clk_data hsic2_ahb_data = {
 	.policy		= POLICY(0x0010, 16),
-	.gate		= HW_SW_GATE(0x0370, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0370, 16, 0, 1),
 };
 
 static struct bus_clk_data usb_otg_ahb_data = {
 	.policy		= POLICY(0x0010, 11),
-	.gate		= HW_SW_GATE(0x0348, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0348, 16, 0, 1),
 };
 
 static struct peri_clk_data sdio1_sleep_data = {
 	.policy		= POLICY(0x0010, 6),
 	.clocks		= CLOCKS("ref_32k"),
-	.gate		= SW_ONLY_GATE(0x0360, 20, 4),
+	.gate		= SW_ONLY_GATE(0x0358, 20, 4),
 };
 
 static struct peri_clk_data sdio2_sleep_data = {
 	.policy		= POLICY(0x0010, 5),
 	.clocks		= CLOCKS("ref_32k"),
-	.gate		= SW_ONLY_GATE(0x0360, 20, 4),
+	.gate		= SW_ONLY_GATE(0x035c, 20, 4),
 };
 
 static struct peri_clk_data sdio3_sleep_data = {
 	.policy		= POLICY(0x0010, 3),
 	.clocks		= CLOCKS("ref_32k"),
-	.gate		= SW_ONLY_GATE(0x0360, 20, 4),
+	.gate		= SW_ONLY_GATE(0x0364, 20, 4),
 };
 
 static struct peri_clk_data sdio4_sleep_data = {
@@ -264,10 +289,20 @@ static struct peri_clk_data sdio4_sleep_data = {
 	.gate		= SW_ONLY_GATE(0x0360, 20, 4),
 };
 
-#define BCM281XX_MASTER_CCU_CLK_COUNT	(BCM281XX_MASTER_CCU_SDIO4_SLEEP + 1)
+static struct bus_clk_data dmac_axi_data = {
+	.policy		= POLICY(0x0010, 1),
+	.gate		= HW_SW_GATE(0x0300, 16, 0, 1),
+	.hyst		= HYST(0x0300, 8, 9),
+};
+
+#define BCM281XX_MASTER_CCU_CLK_COUNT	(BCM281XX_MASTER_CCU_DMAC_AXI + 1)
 
 static struct ccu_data master_ccu_data = {
 	BCM281XX_CCU_COMMON(master, MASTER),
+	.policy		= {
+		.enable		= CCU_LVM_EN(0x0034, 0),
+		.control	= CCU_POLICY_CTL(0x000c, 0, 1, 2),
+	},
 	.kona_clks	= {
 		[BCM281XX_MASTER_CCU_SDIO1] =
 			KONA_CLK(master, sdio1, peri),
@@ -305,6 +340,8 @@ static struct ccu_data master_ccu_data = {
 			KONA_CLK(master, sdio3_sleep, peri),
 		[BCM281XX_MASTER_CCU_SDIO4_SLEEP] =
 			KONA_CLK(master, sdio4_sleep, peri),
+		[BCM281XX_MASTER_CCU_DMAC_AXI] =
+			KONA_CLK(master, dmac_axi, bus),
 		[BCM281XX_MASTER_CCU_CLK_COUNT] = LAST_KONA_CLK,
 	},
 };
@@ -346,7 +383,7 @@ static struct peri_clk_data uartb3_data = {
 
 static struct peri_clk_data uartb4_data = {
 	.policy		= POLICY(0x0010, 17),
-	.gate		= HW_SW_GATE(0x0408, 18, 2, 3),
+	.gate		= HW_SW_GATE(0x040c, 18, 2, 3),
 	.clocks		= CLOCKS("ref_crystal",
 				 "var_156m",
 				 "ref_156m"),
@@ -429,62 +466,71 @@ static struct peri_clk_data pwm_data = {
 
 static struct bus_clk_data uartb_apb_data = {
 	.policy		= POLICY(0x0010, 20),
-	.gate		= HW_SW_GATE(0x0400, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0400, 16, 0, 1),
 };
 
 static struct bus_clk_data uartb2_apb_data = {
 	.policy		= POLICY(0x0010, 19),
-	.gate		= HW_SW_GATE(0x0404, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0404, 16, 0, 1),
 };
 
 static struct bus_clk_data uartb3_apb_data = {
 	.policy		= POLICY(0x0010, 18),
-	.gate		= HW_SW_GATE(0x0408, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0408, 16, 0, 1),
 };
 
 static struct bus_clk_data uartb4_apb_data = {
 	.policy		= POLICY(0x0010, 17),
-	.gate		= HW_SW_GATE(0x040c, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x040c, 16, 0, 1),
 };
 
 static struct bus_clk_data ssp0_apb_data = {
 	.policy		= POLICY(0x0010, 16),
-	.gate		= HW_SW_GATE(0x0410, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0410, 16, 0, 1),
 };
 
 static struct bus_clk_data ssp2_apb_data = {
 	.policy		= POLICY(0x0010, 14),
-	.gate		= HW_SW_GATE(0x0418, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0418, 16, 0, 1),
 };
 
 static struct bus_clk_data bsc1_apb_data = {
 	.policy		= POLICY(0x0010, 24),
-	.gate		= HW_SW_GATE(0x0458, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0458, 16, 0, 1),
 	.hyst		= HYST(0x0458, 8, 9),
 };
 
 static struct bus_clk_data bsc2_apb_data = {
 	.policy		= POLICY(0x0010, 23),
-	.gate		= HW_SW_GATE(0x045c, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x045c, 16, 0, 1),
 	.hyst		= HYST(0x045c, 8, 9),
 };
 
 static struct bus_clk_data bsc3_apb_data = {
 	.policy		= POLICY(0x0048, 4),
-	.gate		= HW_SW_GATE(0x0484, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0484, 16, 0, 1),
 	.hyst		= HYST(0x0484, 8, 9),
 };
 
 static struct bus_clk_data pwm_apb_data = {
 	.policy		= POLICY(0x0010, 21),
-	.gate		= HW_SW_GATE(0x0468, 16, 1, 0),
+	.gate		= HW_SW_GATE(0x0468, 16, 0, 1),
 	.hyst		= HYST(0x0468, 8, 9),
 };
 
-#define BCM281XX_SLAVE_CCU_CLK_COUNT	(BCM281XX_SLAVE_CCU_PWM_APB + 1)
+static struct bus_clk_data dmac_mux_apb_data = {
+	.policy		= POLICY(0x0010, 8),
+	.gate		= HW_SW_GATE(0x0438, 16, 0, 1),
+};
+
+#define BCM281XX_SLAVE_CCU_CLK_COUNT	(BCM281XX_SLAVE_CCU_DMAC_MUX_APB + 1)
 
 static struct ccu_data slave_ccu_data = {
 	BCM281XX_CCU_COMMON(slave, SLAVE),
+	.policy		= {
+		.enable		= CCU_LVM_EN(0x0034, 0),
+		.control	= CCU_POLICY_CTL(0x000c, 0, 1, 2),
+	},
 	.kona_clks	= {
 		[BCM281XX_SLAVE_CCU_UARTB] =
 			KONA_CLK(slave, uartb, peri),
@@ -526,6 +572,8 @@ static struct ccu_data slave_ccu_data = {
 			KONA_CLK(slave, bsc3_apb, bus),
 		[BCM281XX_SLAVE_CCU_PWM_APB] =
 			KONA_CLK(slave, pwm_apb, bus),
+		[BCM281XX_SLAVE_CCU_DMAC_MUX_APB] =
+			KONA_CLK(slave, dmac_mux_apb, bus),
 		[BCM281XX_SLAVE_CCU_CLK_COUNT] = LAST_KONA_CLK,
 	},
 };
