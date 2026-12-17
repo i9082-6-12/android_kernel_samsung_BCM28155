@@ -38,11 +38,22 @@
 #define MIN_W		32
 #define MIN_H		32
 #define MAX_W		1920
-#define MAX_H		1088
+#define MAX_H		1920
 #define DEFAULT_W	1280
 #define DEFAULT_H	720
 #define DEFAULT_BITRATE	4000000
 #define DEFAULT_GOP	30
+
+#define MMAL_EVENT_FORMAT_CHANGED	MMAL_FOURCC('E', 'F', 'C', 'H')
+
+struct bcm2835_mmal_event_format_changed {
+	u32 buffer_size_min;
+	u32 buffer_num_min;
+	u32 buffer_size_recommended;
+	u32 buffer_num_recommended;
+	struct mmal_es_format format;
+	union mmal_es_specific_format es;
+};
 
 enum bcm2835_codec_role {
 	ROLE_DECODE = 0,
@@ -234,6 +245,41 @@ static void mmal_port_buffer_cb(struct vchiq_mmal_instance *instance,
 
 	if (status != 0) {
 		state = VB2_BUF_STATE_ERROR;
+	} else if (mmal_buf->cmd == MMAL_EVENT_FORMAT_CHANGED && ctx &&
+		   !V4L2_TYPE_IS_OUTPUT(vbuf->vb2_buf.type)) {
+		static const struct v4l2_event ev_src = {
+			.type = V4L2_EVENT_SOURCE_CHANGE,
+			.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION,
+		};
+
+		if (mmal_buf->buffer &&
+		    mmal_buf->length >= sizeof(struct bcm2835_mmal_event_format_changed)) {
+			const struct bcm2835_mmal_event_format_changed *ev =
+				mmal_buf->buffer;
+			u32 w = ev->es.video.width;
+			u32 h = ev->es.video.height;
+
+			if (w >= MIN_W && w <= MAX_W && h >= MIN_H && h <= MAX_H) {
+				ctx->q_cap.width = w;
+				ctx->q_cap.height = h;
+				update_q_geometry(&ctx->q_cap);
+				if (ev->es.video.crop.width && ev->es.video.crop.height) {
+					ctx->q_cap.crop.left = ev->es.video.crop.x;
+					ctx->q_cap.crop.top = ev->es.video.crop.y;
+					ctx->q_cap.crop.width = ev->es.video.crop.width;
+					ctx->q_cap.crop.height = ev->es.video.crop.height;
+				} else {
+					ctx->q_cap.crop = (struct v4l2_rect){ 0, 0, w, h };
+				}
+			}
+			if (ev->buffer_size_min > ctx->q_cap.sizeimage)
+				ctx->q_cap.sizeimage = ev->buffer_size_min;
+		}
+		for (i = 0; i < vbuf->vb2_buf.num_planes; i++)
+			vb2_set_plane_payload(&vbuf->vb2_buf, i, 0);
+		vbuf->flags |= V4L2_BUF_FLAG_LAST;
+		v4l2_event_queue_fh(&ctx->fh, &ev_src);
+		state = VB2_BUF_STATE_DONE;
 	} else {
 		state = VB2_BUF_STATE_DONE;
 		if (!V4L2_TYPE_IS_OUTPUT(vbuf->vb2_buf.type)) {
@@ -444,6 +490,24 @@ static int vidioc_subscribe_event(struct v4l2_fh *fh,
 	}
 }
 
+static int vidioc_try_decoder_cmd(struct file *file, void *priv,
+				  struct v4l2_decoder_cmd *cmd)
+{
+	struct bcm2835_codec_ctx *ctx = fh_to_ctx(priv);
+
+	if (ctx->role != ROLE_DECODE)
+		return -ENOTTY;
+
+	switch (cmd->cmd) {
+	case V4L2_DEC_CMD_STOP:
+	case V4L2_DEC_CMD_START:
+		cmd->flags = 0;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
 static int vidioc_decoder_cmd(struct file *file, void *priv,
 			      struct v4l2_decoder_cmd *cmd)
 {
@@ -462,6 +526,24 @@ static int vidioc_decoder_cmd(struct file *file, void *priv,
 		return 0;
 	}
 	return -EINVAL;
+}
+
+static int vidioc_try_encoder_cmd(struct file *file, void *priv,
+				  struct v4l2_encoder_cmd *cmd)
+{
+	struct bcm2835_codec_ctx *ctx = fh_to_ctx(priv);
+
+	if (ctx->role != ROLE_ENCODE)
+		return -ENOTTY;
+
+	switch (cmd->cmd) {
+	case V4L2_ENC_CMD_STOP:
+	case V4L2_ENC_CMD_START:
+		cmd->flags = 0;
+		return 0;
+	default:
+		return -EINVAL;
+	}
 }
 
 static int vidioc_encoder_cmd(struct file *file, void *priv,
@@ -508,7 +590,9 @@ static const struct v4l2_ioctl_ops bcm2835_codec_ioctl_ops = {
 	.vidioc_streamoff		= v4l2_m2m_ioctl_streamoff,
 	.vidioc_subscribe_event		= vidioc_subscribe_event,
 	.vidioc_unsubscribe_event	= v4l2_event_unsubscribe,
+	.vidioc_try_decoder_cmd		= vidioc_try_decoder_cmd,
 	.vidioc_decoder_cmd		= vidioc_decoder_cmd,
+	.vidioc_try_encoder_cmd		= vidioc_try_encoder_cmd,
 	.vidioc_encoder_cmd		= vidioc_encoder_cmd,
 };
 

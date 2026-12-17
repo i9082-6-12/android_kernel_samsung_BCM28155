@@ -52,6 +52,7 @@ struct mmal_buffer {
 
 	unsigned long length;
 	u32 mmal_flags;
+	u32 cmd;
 	s64 dts;
 	s64 pts;
 };

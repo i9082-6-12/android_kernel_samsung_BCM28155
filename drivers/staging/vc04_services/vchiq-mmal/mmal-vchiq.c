@@ -141,6 +141,8 @@ struct mmal_msg_context {
 			unsigned long buffer_used;
 			/* MMAL buffer flags */
 			u32 mmal_flags;
+			/* MMAL buffer command (e.g. MMAL_EVENT_FORMAT_CHANGED) */
+			u32 cmd;
 			/* Presentation and Decode timestamps */
 			s64 pts;
 			s64 dts;
@@ -262,6 +264,7 @@ static void buffer_work_cb(struct work_struct *work)
 
 	buffer->length = msg_context->u.bulk.buffer_used;
 	buffer->mmal_flags = msg_context->u.bulk.mmal_flags;
+	buffer->cmd = msg_context->u.bulk.cmd;
 	buffer->dts = msg_context->u.bulk.dts;
 	buffer->pts = msg_context->u.bulk.pts;
 
@@ -476,6 +479,8 @@ static void buffer_to_host_cb(struct vchiq_mmal_instance *instance,
 
 	msg_context->u.bulk.mmal_flags =
 				msg->u.buffer_from_host.buffer_header.flags;
+	msg_context->u.bulk.cmd =
+				msg->u.buffer_from_host.buffer_header.cmd;
 
 	if (msg->h.status != MMAL_MSG_STATUS_SUCCESS) {
 		/* message reception had an error */
