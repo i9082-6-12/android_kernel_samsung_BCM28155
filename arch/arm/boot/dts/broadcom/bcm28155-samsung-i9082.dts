@@ -380,8 +380,15 @@
 	status = "okay";
 };
 
-/* Hold rear camera flash EN (GPIO 9) LOW so GPIO 13 controls steady torch mode */
+/* Hold LCD 1.8V supply (GPIO 3) HIGH and rear camera flash EN (GPIO 9) LOW */
 &gpio {
+	lcd-1v8-hog {
+		gpio-hog;
+		gpios = <3 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "LCD_1V8";
+	};
+
 	cam-flash-en-hog {
 		gpio-hog;
 		gpios = <9 GPIO_ACTIVE_HIGH>;
@@ -409,16 +416,16 @@
 				regulator-always-on;
 			};
 
+			/* LCD panel VDD (3.3V, matches 3.0 board-bcm59056_config.h 0xBC) */
 			camldo2_reg: camldo2 {
-				regulator-min-microvolt = <3000000>;
-				regulator-max-microvolt = <3000000>;
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
 				regulator-always-on;
 			};
 
 			gpldo2_reg: gpldo2 {
-				regulator-min-microvolt = <3000000>;
-				regulator-max-microvolt = <3000000>;
-				regulator-boot-on;
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
 			};
 
 			/* Touchscreen VDD + Touchkey VDD (2.8V) */
@@ -434,9 +441,9 @@
 			};
 
 			mmcldo2_reg: mmcldo2 {
-				regulator-min-microvolt = <3000000>;
-				regulator-max-microvolt = <3000000>;
-				regulator-boot-on;
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-always-on;
 			};
 
 			sdldo_reg: sdldo {
@@ -633,7 +640,7 @@
 	};
 
 	uartb4_gps_pins: uartb4-gps-pins {
-		pins = "uartb4_urxd", "uartb4_utxd", "uartb4_urts", "uartb4_ucts";
+		pins = "uartb4_urxd", "uartb4_utxd", "uartb4_ucts";
 		function = "alt1";
 	};
 
@@ -643,25 +650,23 @@
 		function = "alt1";
 	};
 
-	/* Dual-SIM interfaces (SIM1 + SIM2) */
+	/* Dual-SIM interfaces (SIM1 + SIM2; sim_det/sim2_det remain GPIO alt4) */
 	sim1_pins: sim1-pins {
-		pins = "sim_resetn", "sim_clk", "sim_data", "sim_det";
+		pins = "sim_resetn", "sim_clk", "sim_data";
 		function = "alt1";
 	};
 
 	sim2_pins: sim2-pins {
-		pins = "sim2_resetn", "sim2_clk", "sim2_data", "sim2_det";
+		pins = "sim2_resetn", "sim2_clk", "sim2_data";
 		function = "alt1";
 	};
 
-	/* Capri Cellular Modem RF & Baseband control pins */
+	/* Capri Cellular Modem RF & Baseband control pins (verified against live Baffin PADCTRL) */
 	modem_rf_pins: modem-rf-pins {
-		pins = "mdmgpio0", "mdmgpio1", "mdmgpio2", "mdmgpio3",
-		       "mdmgpio4", "mdmgpio5", "mdmgpio6", "mdmgpio7",
-		       "mdmgpio8", "adcsync", "gps_pablank", "txpwrind",
-		       "gps_tmark", "gpen13", "gpen14", "gpen15",
-		       "sri_c", "sri_d", "sri_e", "rfst2g_mtsloten3g",
-		       "txdata3g0", "rtxdata2g_txdata3g1";
+		pins = "mdmgpio0", "mdmgpio4", "mdmgpio5", "mdmgpio6",
+		       "mdmgpio7", "mdmgpio8", "txpwrind",
+		       "gpen13", "gpen14", "sri_c", "sri_d", "sri_e",
+		       "rfst2g_mtsloten3g", "txdata3g0", "rtxdata2g_txdata3g1";
 		function = "alt1";
 	};
 };
