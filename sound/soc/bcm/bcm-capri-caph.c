@@ -254,8 +254,18 @@ static const struct bcm59056_audio_regs bcm59056_a0_regs = {
 #define BCM59056_HS_CP3_CG_SEL		BIT(2)
 #define BCM59056_HS_PUP1_IDDQ		BIT(4)
 #define BCM59056_HS_PUP2_PWRUP		BIT(6)
-/* Differential AC-coupled HS input (bcmpmu_audio.c:581) */
-#define BCM59056_HS_PGA3_DIFF_AC	0x05
+/* BCM59056 HSPGA3 bits (verified against 3.0 bcmpmu_audio.h & bcmpmu_audio.c) */
+#define BCM59056_HS_PGA3_RAMPDIS	BIT(7)	/* 0x80 */
+#define BCM59056_HS_PGA3_ACINADJ	BIT(5)	/* 0x20 */
+#define BCM59056_HS_PGA3_ENACCPL	BIT(2)	/* 0x04 */
+#define BCM59056_HS_PGA3_PULLDNSJ	BIT(1)	/* 0x02 */
+#define BCM59056_HS_PGA3_DIFF_AC_MASK	(BCM59056_HS_PGA3_RAMPDIS | \
+					 BCM59056_HS_PGA3_ACINADJ | \
+					 BCM59056_HS_PGA3_ENACCPL | \
+					 BCM59056_HS_PGA3_PULLDNSJ)
+#define BCM59056_HS_PGA3_DIFF_AC_ON	(BCM59056_HS_PGA3_RAMPDIS | \
+					 BCM59056_HS_PGA3_ACINADJ | \
+					 BCM59056_HS_PGA3_ENACCPL)
 
 enum caph_playback_path {
 	CAPH_PATH_SPEAKER = 0,
@@ -624,10 +634,12 @@ static void caph_pmu_hs_power(struct bcm_capri_caph *caph, bool on)
 		int gain = caph_effective_gain(caph, caph->headphone_vol);
 
 		caph_pmu_pll_locked(caph, true);
-		/* Configure differential AC-coupled HS input (bcmpmu_audio.c) */
+		/* Exact 3.0 bcmpmu_audio.c HS power-up + differential AC-coupled input */
 		regmap_update_bits(rm, r->hs_pga1, 0xFF, 0x00);
 		regmap_update_bits(rm, r->hs_pga2, 0x3F, 0x00);
-		regmap_update_bits(rm, r->hs_pga3, 0x07, BCM59056_HS_PGA3_DIFF_AC);
+		regmap_update_bits(rm, r->hs_pga3, BCM59056_HS_PGA3_DIFF_AC_MASK,
+				   BCM59056_HS_PGA3_DIFF_AC_ON);
+		regmap_update_bits(rm, r->hs_pup1, BCM59056_HS_PUP1_IDDQ, 0x00);
 		regmap_update_bits(rm, r->hs_pup2, BCM59056_HS_PUP2_PWRUP,
 				   BCM59056_HS_PUP2_PWRUP);
 		msleep(20);
@@ -637,6 +649,7 @@ static void caph_pmu_hs_power(struct bcm_capri_caph *caph, bool on)
 	} else {
 		regmap_update_bits(rm, r->hs_pga1, 0x3F, 0x00);
 		regmap_update_bits(rm, r->hs_pga2, 0x3F, 0x00);
+		regmap_update_bits(rm, r->hs_pga3, BCM59056_HS_PGA3_RAMPDIS, 0x00);
 		regmap_update_bits(rm, r->hs_pup2, BCM59056_HS_PUP2_PWRUP, 0x00);
 		caph->hs_powered = false;
 		if (!caph->ihf_powered)
