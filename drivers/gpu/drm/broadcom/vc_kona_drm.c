@@ -233,6 +233,7 @@ struct vc_fb_swap_req {
 #define VC_DSPC_MAGIC_HEADER		VC_DSPC_FOURCC
 #define VC_DSPC_MAGIC_FOOTER		(~VC_DSPC_MAGIC_HEADER)
 #define VC_DSPC_CMD_SET_POWER		1
+#define VC_DSPC_CMD_CONTROL_WRITE	5
 #define VC_DSPC_CMD_GET_NAME		7
 #define VC_DSPC_POWER_OFF		0
 #define VC_DSPC_POWER_BLANK		1
@@ -735,32 +736,40 @@ static int vc_dspc_vchiq_cb(struct vchiq_instance *inst, enum vchiq_reason reaso
 }
 
 static int vc_dspc_rpc(struct vc_kona_drm *vc, u32 command, const u32 *params,
-		       size_t params_count, void *extra_out, size_t extra_max,
+		       size_t params_count, const void *extra_in,
+		       size_t extra_in_len, void *extra_out, size_t extra_max,
 		       size_t *extra_len_out)
 {
-	struct vc_dspc_req req;
+	struct {
+		struct vc_dspc_req req;
+		u8 data[16];
+	} __packed tx;
 	struct vc_dspc_rsp rsp;
 	size_t i;
 	int ret;
 
 	if (!vc->dspc_ready)
 		return -ENODEV;
+	if (extra_in_len > sizeof(tx.data))
+		return -EINVAL;
 
 	mutex_lock(&vc->dspc_mutex);
 
-	memset(&req, 0, sizeof(req));
-	req.magic_header = VC_DSPC_MAGIC_HEADER;
-	req.response_tag = ++vc->dspc_tag;
-	req.command = command;
-	req.display = 0;
-	for (i = 0; i < params_count && i < ARRAY_SIZE(req.params); i++)
-		req.params[i] = params[i];
-	req.magic_footer = VC_DSPC_MAGIC_FOOTER;
+	memset(&tx, 0, sizeof(tx));
+	tx.req.magic_header = VC_DSPC_MAGIC_HEADER;
+	tx.req.response_tag = ++vc->dspc_tag;
+	tx.req.command = command;
+	tx.req.display = 0;
+	for (i = 0; i < params_count && i < ARRAY_SIZE(tx.req.params); i++)
+		tx.req.params[i] = params[i];
+	tx.req.magic_footer = VC_DSPC_MAGIC_FOOTER;
+	if (extra_in && extra_in_len)
+		memcpy(tx.data, extra_in, extra_in_len);
 
 	reinit_completion(&vc->dspc_reply_done);
 	vchiq_use_service(vc->vchiq_inst, vc->dspc_svc);
 	ret = vchiq_queue_kernel_message(vc->vchiq_inst, vc->dspc_svc,
-					 &req, sizeof(req));
+					 &tx, sizeof(tx.req) + extra_in_len);
 	if (ret) {
 		vchiq_release_service(vc->vchiq_inst, vc->dspc_svc);
 		mutex_unlock(&vc->dspc_mutex);
@@ -796,20 +805,41 @@ static int vc_dspc_rpc(struct vc_kona_drm *vc, u32 command, const u32 *params,
 	return rsp.result ? -EIO : 0;
 }
 
+static void vc_dspc_cabc_off(struct vc_kona_drm *vc)
+{
+	u32 params[2] = { 0x55, 1 };
+	u8 val = 0x00;
+	int ret;
+
+	ret = vc_dspc_rpc(vc, VC_DSPC_CMD_CONTROL_WRITE, params, 2,
+			  &val, sizeof(val), NULL, 0, NULL);
+	if (ret)
+		dev_warn(vc->drm.dev, "VCHIQ 'dspc' CABC off failed (%d)\n", ret);
+	msleep(5);
+}
+
 static void vc_dspc_set_power(struct vc_kona_drm *vc, u32 power_level)
 {
+	u32 prev;
 	int ret;
 
 	if (!vc->dspc_ready || vc->dspc_power == power_level)
 		return;
 
+	prev = vc->dspc_power;
 	ret = vc_dspc_rpc(vc, VC_DSPC_CMD_SET_POWER, &power_level, 1,
-			  NULL, 0, NULL);
-	if (ret)
+			  NULL, 0, NULL, 0, NULL);
+	dev_info(vc->drm.dev, "VCHIQ 'dspc' set_power(%u -> %u) ret=%d\n",
+		 prev, power_level, ret);
+	if (ret) {
 		dev_warn(vc->drm.dev, "VCHIQ 'dspc' set_power(%u) failed (%d)\n",
 			 power_level, ret);
-	else
-		vc->dspc_power = power_level;
+		return;
+	}
+
+	vc->dspc_power = power_level;
+	if (prev == VC_DSPC_POWER_OFF && power_level == VC_DSPC_POWER_FULL)
+		vc_dspc_cabc_off(vc);
 }
 
 static void vc_dspc_init(struct vc_kona_drm *vc)
@@ -835,7 +865,7 @@ static void vc_dspc_init(struct vc_kona_drm *vc)
 	vc->dspc_power = VC_DSPC_POWER_FULL;
 
 	memset(name, 0, sizeof(name));
-	if (vc_dspc_rpc(vc, VC_DSPC_CMD_GET_NAME, NULL, 0,
+	if (vc_dspc_rpc(vc, VC_DSPC_CMD_GET_NAME, NULL, 0, NULL, 0,
 			name, sizeof(name) - 1, &name_len) == 0 && name_len)
 		dev_info(vc->drm.dev, "VCHIQ 'dspc' v2 LCD panel ready: %s\n", name);
 	else
@@ -2914,6 +2944,10 @@ static void vc_kona_crtc_atomic_enable(struct drm_crtc *crtc,
 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state, crtc);
 
 	vc_dspc_set_power(vc, VC_DSPC_POWER_FULL);
+
+	mutex_lock(&vc->wfc_mutex);
+	vc->wfc_epoch++;
+	mutex_unlock(&vc->wfc_mutex);
 
 	if (vc_kona_enable_vblank && crtc_state) {
 		drm_calc_timestamping_constants(crtc, &crtc_state->adjusted_mode);
