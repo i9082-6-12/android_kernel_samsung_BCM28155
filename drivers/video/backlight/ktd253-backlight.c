@@ -27,7 +27,7 @@
 #define KTD253_T_OFF_CRIT_NS 100000 /* 100 us, now it doesn't look good */
 #define KTD253_T_OFF_MS 3
 #define KTD3102_T_PULSE_US 2
-#define KTD3102_T_STARTUP_US 100
+#define KTD3102_PWM_SETTLE_MS 5
 
 struct ktd253_backlight {
 	struct device *dev;
@@ -38,15 +38,75 @@ struct ktd253_backlight {
 	u16 ratio;
 };
 
+static void ktd3102_send_pulses(struct ktd253_backlight *ktd253, int pulses)
+{
+	unsigned long flags;
+
+	if (pulses <= 0)
+		return;
+
+	local_irq_save(flags);
+	for (; pulses > 0; pulses--) {
+		udelay(KTD3102_T_PULSE_US);
+		gpiod_set_value(ktd253->gpiod, 0);
+		udelay(KTD3102_T_PULSE_US);
+		gpiod_set_value(ktd253->gpiod, 1);
+	}
+	local_irq_restore(flags);
+}
+
+static int ktd3102_backlight_update_status(struct ktd253_backlight *ktd253,
+					   u16 target_ratio)
+{
+	u16 current_ratio = ktd253->ratio;
+	int real_level, tune_level, pulse;
+
+	if (target_ratio == current_ratio)
+		return 0;
+
+	if (target_ratio == 0) {
+		gpiod_set_value_cansleep(ktd253->gpiod, 0);
+		if (ktd253->pwm_gpiod)
+			gpiod_set_value_cansleep(ktd253->pwm_gpiod, 0);
+		msleep(KTD253_T_OFF_MS);
+		ktd253->ratio = 0;
+		return 0;
+	}
+
+	/*
+	 * Map brightness ratio (1=dimmest .. 23=brightest) to KTD3102/KTD259B
+	 * 1-wire pulse index (32=dimmest .. 10=brightest), matching Samsung
+	 * GT-I9082 3.0 ktd_bl.c brt_table_ktd[] and lcd_backlight_control().
+	 */
+	tune_level = 33 - target_ratio;
+	if (tune_level < 1)
+		tune_level = 1;
+	else if (tune_level > 32)
+		tune_level = 32;
+
+	if (current_ratio == 0) {
+		if (ktd253->pwm_gpiod) {
+			gpiod_set_value_cansleep(ktd253->pwm_gpiod, 1);
+			msleep(KTD3102_PWM_SETTLE_MS);
+		}
+		pulse = tune_level;
+	} else {
+		real_level = 33 - current_ratio;
+		if (real_level <= tune_level)
+			pulse = tune_level - real_level;
+		else
+			pulse = 32 - (real_level - tune_level);
+	}
+
+	ktd3102_send_pulses(ktd253, pulse);
+	ktd253->ratio = target_ratio;
+	return 0;
+}
+
 static void ktd253_backlight_set_max_ratio(struct ktd253_backlight *ktd253)
 {
-	if (ktd253->pwm_gpiod)
-		gpiod_set_value_cansleep(ktd253->pwm_gpiod, 1);
 	gpiod_set_value_cansleep(ktd253->gpiod, 1);
-	if (ktd253->is_ktd3102)
-		udelay(KTD3102_T_STARTUP_US);
-	else
-		ndelay(KTD253_T_HIGH_NS);
+	ndelay(KTD253_T_HIGH_NS);
 	/* We always fall back to this when we power on */
 }
 
@@ -66,18 +126,6 @@ static int ktd253_backlight_stepdown(struct ktd253_backlight *ktd253)
 	 * top so we have the backlight in a known state.
 	 */
 	u64 ns;
-
-	if (ktd253->is_ktd3102) {
-		unsigned long flags;
-
-		local_irq_save(flags);
-		udelay(KTD3102_T_PULSE_US);
-		gpiod_set_value(ktd253->gpiod, 0);
-		udelay(KTD3102_T_PULSE_US);
-		gpiod_set_value(ktd253->gpiod, 1);
-		local_irq_restore(flags);
-		return 0;
-	}
 
 	ns = ktime_get_ns();
 	gpiod_set_value(ktd253->gpiod, 0);
@@ -103,6 +151,9 @@ static int ktd253_backlight_update_status(struct backlight_device *bl)
 	dev_dbg(ktd253->dev, "new brightness/ratio: %d/32\n", brightness);
 
 	target_ratio = brightness;
+
+	if (ktd253->is_ktd3102)
+		return ktd3102_backlight_update_status(ktd253, target_ratio);
 
 	if (target_ratio == current_ratio)
 		/* This is already right */
@@ -196,18 +247,37 @@ static int ktd253_backlight_probe(struct platform_device *pdev)
 
 	ktd253->is_ktd3102 = of_device_is_compatible(dev->of_node, "kinetic,ktd3102");
 
-	ktd253->gpiod = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
-	if (IS_ERR(ktd253->gpiod))
-		return dev_err_probe(dev, PTR_ERR(ktd253->gpiod),
-				     "gpio line missing or invalid.\n");
-	gpiod_set_consumer_name(ktd253->gpiod, dev_name(dev));
+	if (ktd253->is_ktd3102) {
+		/*
+		 * Preserve the bootloader-enabled KTD3102 state during probe
+		 * (matches Samsung 3.0 ktd_bl.c: GPIO 135 & 144 stay HIGH and
+		 * real_level = 17, corresponding to ratio = 16 out of 1..23).
+		 */
+		ktd253->gpiod = devm_gpiod_get(dev, "enable", GPIOD_OUT_HIGH);
+		if (IS_ERR(ktd253->gpiod))
+			return dev_err_probe(dev, PTR_ERR(ktd253->gpiod),
+					     "gpio line missing or invalid.\n");
+		gpiod_set_consumer_name(ktd253->gpiod, dev_name(dev));
 
-	ktd253->pwm_gpiod = devm_gpiod_get_optional(dev, "pwm", GPIOD_OUT_LOW);
-	if (IS_ERR(ktd253->pwm_gpiod))
-		return dev_err_probe(dev, PTR_ERR(ktd253->pwm_gpiod),
-				     "pwm gpio line invalid.\n");
-	/* Bring backlight to a known off state */
-	msleep(KTD253_T_OFF_MS);
+		ktd253->pwm_gpiod = devm_gpiod_get_optional(dev, "pwm", GPIOD_OUT_HIGH);
+		if (IS_ERR(ktd253->pwm_gpiod))
+			return dev_err_probe(dev, PTR_ERR(ktd253->pwm_gpiod),
+					     "pwm gpio line invalid.\n");
+		ktd253->ratio = brightness;
+	} else {
+		ktd253->gpiod = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
+		if (IS_ERR(ktd253->gpiod))
+			return dev_err_probe(dev, PTR_ERR(ktd253->gpiod),
+					     "gpio line missing or invalid.\n");
+		gpiod_set_consumer_name(ktd253->gpiod, dev_name(dev));
+
+		ktd253->pwm_gpiod = devm_gpiod_get_optional(dev, "pwm", GPIOD_OUT_LOW);
+		if (IS_ERR(ktd253->pwm_gpiod))
+			return dev_err_probe(dev, PTR_ERR(ktd253->pwm_gpiod),
+					     "pwm gpio line invalid.\n");
+		/* Bring backlight to a known off state */
+		msleep(KTD253_T_OFF_MS);
+	}
 
 	bl = devm_backlight_device_register(dev, dev_name(dev), dev, ktd253,
 					    &ktd253_backlight_ops, NULL);
@@ -228,6 +298,10 @@ static int ktd253_backlight_probe(struct platform_device *pdev)
 	ktd253->bl = bl;
 	platform_set_drvdata(pdev, bl);
 	backlight_update_status(bl);
+
+	if (ktd253->is_ktd3102)
+		dev_info(dev, "KTD3102 backlight ready (ratio=%u/%u)\n",
+			 ktd253->ratio, max_brightness);
 
 	return 0;
 }
