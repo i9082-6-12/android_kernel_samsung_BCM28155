@@ -604,6 +604,14 @@ static void __init setup_command_line(char *command_line)
 {
 	size_t len, xlen = 0, ilen = 0;
 
+#ifdef CONFIG_ARCH_BCM_281XX
+	/* Samsung S-Boot signals offline charging with lpcharge=1; map it for Android init */
+	if (strstr(boot_command_line, "lpcharge=1") &&
+	    !strstr(boot_command_line, "androidboot.mode="))
+		strlcat(boot_command_line, " androidboot.mode=charger",
+			COMMAND_LINE_SIZE);
+#endif
+
 	if (extra_command_line)
 		xlen = strlen(extra_command_line);
 	if (extra_init_args) {
