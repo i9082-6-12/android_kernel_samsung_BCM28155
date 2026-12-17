@@ -11,8 +11,10 @@
 #include <linux/delay.h>
 #include <linux/extcon.h>
 #include <linux/interrupt.h>
+#include <linux/math64.h>
 #include <linux/mfd/bcm590xx.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
@@ -47,8 +49,32 @@
 #define BCM59056_REG_ADC_NTC_LSB	0x35
 #define BCM59056_REG_ADC_RTM_MSB	0x3A
 #define BCM59056_REG_ADC_RTM_LSB	0x3B
+#define BCM59056_REG_FG_HOSTEN		0xA0
+#define BCM59056_FG_HOSTEN_EN		BIT(0)
+#define BCM59056_REG_FG_CTRL		0xA1
+#define BCM59056_FG_CTRL_CAL		BIT(1)
+#define BCM59056_FG_CTRL_RESET		BIT(4)
+#define BCM59056_FG_CTRL_FRZREAD	BIT(5)
+#define BCM59056_REG_FG_ACCM3		0xA6
+#define BCM59056_REG_FG_ACCM2		0xA7
+#define BCM59056_REG_FG_ACCM1		0xA8
+#define BCM59056_REG_FG_ACCM0		0xA9
+#define BCM59056_REG_FG_CNT1		0xAA
+#define BCM59056_REG_FG_CNT0		0xAB
+#define BCM59056_REG_FG_SLEEPCNT1	0xAC
+#define BCM59056_REG_FG_SLEEPCNT0	0xAD
 #define BCM59056_REG_FG_VMBATT_MSB	0xB6
 #define BCM59056_REG_FG_VMBATT_LSB	0xB7
+#define BCM59056_REG_FG_CAP		0xB9
+
+/* GT-I9082 (Baffin) BCM59056 Fuel Gauge calibration (3.0 board-bcm59056-baffin.c) */
+#define BCM59056_FG_SMPL_RATE_MS	2083
+#define BCM59056_FG_SLP_RATE_MS		32000
+#define BCM59056_FG_SLP_CURR_UA		1000
+#define BCM59056_FG_FACTOR		840
+#define BCM59056_BATT_FULL_MAH		2100
+#define BCM59056_BATT_FULL_MAS		(BCM59056_BATT_FULL_MAH * 3600)
+#define BCM59056_ESR_DEFAULT_MOHM	210
 
 #define BCM59056_RTM_CH_VMBATT		0x00
 #define BCM59056_RTM_CH_VBUS		0x03
@@ -73,10 +99,16 @@ struct bcm59056_battery {
 	struct notifier_block extcon_nb;
 	struct work_struct extcon_work;
 	struct delayed_work poll_work;
+	struct mutex fg_lock;
 
 	int last_vbat_uv;
+	int last_ocv_mv;
+	int last_ibat_ua;
 	int last_temp_dC;
 	int chg_current_ua;
+	int soc_x100;		/* 0..10000 (0.01% units) */
+	bool soc_initialized;
+	bool fg_enabled;
 	bool last_usb_online;
 	bool last_ac_online;
 	bool ac_online;
@@ -93,22 +125,16 @@ struct ntc_point {
 	int temp_dC;
 };
 
-/* GT-I9082 2100 mAh Li-Ion open-circuit voltage curve */
+/* GT-I9082 (EB535163LU 2100 mAh 4.2V) OCV curve from 3.0 board-bcm59056-baffin.c */
 static const struct ocv_point bcm59056_ocv_table[] = {
-	{ 4180, 100 },
-	{ 4120,  95 },
-	{ 4060,  90 },
-	{ 3980,  80 },
-	{ 3910,  70 },
-	{ 3850,  60 },
-	{ 3800,  50 },
-	{ 3770,  40 },
-	{ 3740,  30 },
-	{ 3700,  20 },
-	{ 3660,  10 },
-	{ 3580,   5 },
-	{ 3400,   1 },
-	{ 3300,   0 },
+	{ 4179, 100 }, { 4130,  95 }, { 4086,  90 }, { 4045,  85 },
+	{ 4005,  81 }, { 3973,  76 }, { 3943,  71 }, { 3916,  66 },
+	{ 3873,  61 }, { 3837,  56 }, { 3817,  51 }, { 3802,  46 },
+	{ 3790,  42 }, { 3782,  37 }, { 3776,  32 }, { 3769,  27 },
+	{ 3747,  22 }, { 3714,  17 }, { 3691,  12 }, { 3690,  11 },
+	{ 3689,  10 }, { 3688,   9 }, { 3687,   8 }, { 3684,   7 },
+	{ 3676,   6 }, { 3654,   4 }, { 3616,   3 }, { 3564,   2 },
+	{ 3497,   1 }, { 3394,   0 },
 };
 
 /* Samsung BCM59056 NTC thermistor lookup table (tenths of deg C) */
@@ -288,18 +314,18 @@ static bool bcm59056_is_usb_online(struct bcm59056_battery *bat)
 	return !bat->ac_online && bcm59056_is_vbus_present(bat);
 }
 
-static int bcm59056_mv_to_capacity(int mv)
+static int bcm59056_mv_to_soc_x100(int mv)
 {
 	int i;
 
 	if (mv >= bcm59056_ocv_table[0].mv)
-		return 100;
+		return 10000;
 
 	for (i = 0; i < ARRAY_SIZE(bcm59056_ocv_table) - 1; i++) {
 		int hi_mv = bcm59056_ocv_table[i].mv;
 		int lo_mv = bcm59056_ocv_table[i + 1].mv;
-		int hi_pct = bcm59056_ocv_table[i].pct;
-		int lo_pct = bcm59056_ocv_table[i + 1].pct;
+		int hi_pct = bcm59056_ocv_table[i].pct * 100;
+		int lo_pct = bcm59056_ocv_table[i + 1].pct * 100;
 
 		if (mv >= lo_mv) {
 			return lo_pct + ((mv - lo_mv) * (hi_pct - lo_pct)) /
@@ -310,14 +336,178 @@ static int bcm59056_mv_to_capacity(int mv)
 	return 0;
 }
 
+/*
+ * Latch and read BCM59056 hardware fuel gauge coulomb accumulator & sample counts
+ * (exact 3.0 bcmpmu-hwmon.c bcmpmu_get_fg_acc_mas() register sequence).
+ * Returns 0 on valid sample, -EAGAIN if FG accumulator is not ready yet.
+ */
+static int bcm59056_fg_read_sample(struct bcm59056_battery *bat,
+				   int *out_mas, int *out_ibat_ma)
+{
+	unsigned int acc0 = 0, acc1 = 0, acc2 = 0, acc3 = 0;
+	unsigned int cnt0 = 0, cnt1 = 0, slp0 = 0, slp1 = 0;
+	unsigned int cnt, slpcnt;
+	s32 acc;
+	s64 actacc, slpacc, delta_mas, total_ms;
+	int ret;
+
+	ret = regmap_update_bits(bat->mfd->regmap_sec, BCM59056_REG_FG_CTRL,
+				 BCM59056_FG_CTRL_FRZREAD,
+				 BCM59056_FG_CTRL_FRZREAD);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(bat->mfd->regmap_sec, BCM59056_REG_FG_ACCM0, &acc0);
+	ret |= regmap_read(bat->mfd->regmap_sec, BCM59056_REG_FG_ACCM1, &acc1);
+	ret |= regmap_read(bat->mfd->regmap_sec, BCM59056_REG_FG_ACCM2, &acc2);
+	ret |= regmap_read(bat->mfd->regmap_sec, BCM59056_REG_FG_ACCM3, &acc3);
+	if (ret)
+		return ret;
+
+	if (!(acc3 & 0x80))
+		return -EAGAIN;
+
+	acc3 &= 0x03;
+	if (acc3 >= 2)
+		acc3 |= 0xFC;
+	acc = (s32)(acc0 | (acc1 << 8) | (acc2 << 16) | (acc3 << 24));
+
+	ret = regmap_read(bat->mfd->regmap_sec, BCM59056_REG_FG_CNT0, &cnt0);
+	ret |= regmap_read(bat->mfd->regmap_sec, BCM59056_REG_FG_CNT1, &cnt1);
+	ret |= regmap_read(bat->mfd->regmap_sec, BCM59056_REG_FG_SLEEPCNT0, &slp0);
+	ret |= regmap_read(bat->mfd->regmap_sec, BCM59056_REG_FG_SLEEPCNT1, &slp1);
+	if (ret)
+		return ret;
+
+	cnt = cnt0 | (cnt1 << 8);
+	slpcnt = slp0 | (slp1 << 8);
+	if (!cnt && !slpcnt)
+		return -EAGAIN;
+
+	actacc = (s64)acc * BCM59056_FG_SMPL_RATE_MS * BCM59056_FG_FACTOR;
+	slpacc = (s64)slpcnt * BCM59056_FG_SLP_RATE_MS * BCM59056_FG_SLP_CURR_UA;
+	delta_mas = div_s64(actacc - slpacc, 1000000);
+	total_ms = (s64)slpcnt * BCM59056_FG_SLP_RATE_MS +
+		   (s64)cnt * BCM59056_FG_SMPL_RATE_MS;
+
+	*out_mas = (int)delta_mas;
+	if (total_ms > 0)
+		*out_ibat_ma = (int)div64_s64(delta_mas * 1000, total_ms);
+	else
+		*out_ibat_ma = 0;
+
+	return 0;
+}
+
+/*
+ * ESR-compensated Open-Circuit Voltage using 3.0 board-bcm59056-baffin.c +20C zone
+ * (esr_vl/vm/vh/vf piecewise model for discharge, linear ESR for charging).
+ */
+static int bcm59056_calc_esr_ocv_mv(int vbat_mv, int ibat_ma)
+{
+	int esr_mohm;
+
+	if (vbat_mv < 3668)
+		esr_mohm = 250;
+	else if (vbat_mv < 3687)
+		esr_mohm = 230;
+	else if (vbat_mv < 3896)
+		esr_mohm = 210;
+	else
+		esr_mohm = 185;
+
+	/* ibat_ma > 0 while charging raises VBAT; ibat_ma < 0 while discharging sags VBAT */
+	return clamp(vbat_mv - (ibat_ma * esr_mohm) / 1000, 3200, 4250);
+}
+
+static void bcm59056_update_fuel_gauge(struct bcm59056_battery *bat, bool is_init)
+{
+	int vbat_uv, vbat_mv, ibat_ma, ocv_mv, ocv_soc_x100;
+	int delta_mas = 0, fg_ibat_ma = 0;
+	bool chg_online;
+	int fg_ret = -EAGAIN;
+
+	mutex_lock(&bat->fg_lock);
+
+	vbat_uv = bcm59056_get_vbat_uv(bat);
+	vbat_mv = vbat_uv / 1000;
+	chg_online = bcm59056_is_vbus_present(bat);
+
+	if (bat->fg_enabled)
+		fg_ret = bcm59056_fg_read_sample(bat, &delta_mas, &fg_ibat_ma);
+
+	if (fg_ret == 0 && fg_ibat_ma >= -2500 && fg_ibat_ma <= 2500) {
+		ibat_ma = fg_ibat_ma;
+		bat->last_ibat_ua = ibat_ma * 1000;
+	} else {
+		/* Estimate net battery current when FG accumulator has no new samples yet */
+		ibat_ma = chg_online ? (bat->chg_current_ua / 1000 - 200) : -280;
+		if (is_init)
+			bat->last_ibat_ua = ibat_ma * 1000;
+	}
+
+	ocv_mv = bcm59056_calc_esr_ocv_mv(vbat_mv, ibat_ma);
+	bat->last_ocv_mv = ocv_mv;
+	ocv_soc_x100 = bcm59056_mv_to_soc_x100(ocv_mv);
+
+	if (is_init || !bat->soc_initialized) {
+		unsigned int saved_cap = 0;
+
+		/* Honor PMIC FG_CAP scratchpad across warm reboots if close to OCV */
+		if (regmap_read(bat->mfd->regmap_sec, BCM59056_REG_FG_CAP,
+				&saved_cap) == 0 &&
+		    saved_cap >= 1 && saved_cap <= 100 &&
+		    abs((int)saved_cap * 100 - ocv_soc_x100) <= 1500) {
+			bat->soc_x100 = saved_cap * 100;
+		} else {
+			bat->soc_x100 = ocv_soc_x100;
+		}
+		bat->soc_initialized = true;
+	} else {
+		int next_soc = bat->soc_x100;
+		int diff;
+
+		/* Step 1: Integrate hardware coulomb counter delta (2100 mAh = 7,560,000 mAs) */
+		if (fg_ret == 0 && abs(delta_mas) < 500000) {
+			int dsoc = (int)div64_s64((s64)delta_mas * 10000,
+						  BCM59056_BATT_FULL_MAS);
+			next_soc += dsoc;
+		}
+
+		/* Step 2: Gently pull toward ESR-compensated OCV to eliminate drift without jumps */
+		diff = ocv_soc_x100 - next_soc;
+		if (abs(diff) > 200)
+			next_soc += clamp(diff / 6, -100, 100);
+		else
+			next_soc += diff / 8;
+
+		/* Prevent spurious opposite-direction jumps when plugging/unplugging charger */
+		if (chg_online && next_soc < bat->soc_x100 && ocv_mv > 3500)
+			next_soc = bat->soc_x100;
+		else if (!chg_online && next_soc > bat->soc_x100)
+			next_soc = bat->soc_x100;
+
+		/* Hard cutoff protection near empty */
+		if (!chg_online && vbat_mv <= 3400)
+			next_soc = min(next_soc, 100);
+		if (!chg_online && vbat_mv <= 3350)
+			next_soc = 0;
+
+		bat->soc_x100 = clamp(next_soc, 0, 10000);
+	}
+
+	regmap_write(bat->mfd->regmap_sec, BCM59056_REG_FG_CAP,
+		     clamp((bat->soc_x100 + 50) / 100, 0, 100));
+
+	mutex_unlock(&bat->fg_lock);
+}
+
 static int bcm59056_batt_get_property(struct power_supply *psy,
 				      enum power_supply_property psp,
 				      union power_supply_propval *val)
 {
 	struct bcm59056_battery *bat = power_supply_get_drvdata(psy);
-	int uv = bcm59056_get_vbat_uv(bat);
-	int mv = uv / 1000;
-	int cap = bcm59056_mv_to_capacity(mv);
+	int cap = clamp((bat->soc_x100 + 50) / 100, 0, 100);
 	bool chg_online = bcm59056_is_vbus_present(bat);
 
 	switch (psp) {
@@ -342,10 +532,10 @@ static int bcm59056_batt_get_property(struct power_supply *psy,
 		val->intval = cap;
 		return 0;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		val->intval = uv;
+		val->intval = bcm59056_get_vbat_uv(bat);
 		return 0;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
-		val->intval = 4350000;
+		val->intval = 4200000;
 		return 0;
 	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
 		val->intval = 3400000;
@@ -357,7 +547,7 @@ static int bcm59056_batt_get_property(struct power_supply *psy,
 		val->intval = bcm59056_get_temp_dC(bat);
 		return 0;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		val->intval = chg_online ? bat->chg_current_ua : -250000;
+		val->intval = bat->last_ibat_ua;
 		return 0;
 	default:
 		return -EINVAL;
@@ -561,7 +751,7 @@ static void bcm59056_battery_poll(struct work_struct *work)
 	bool usb_online = bcm59056_is_usb_online(bat);
 	bool ac_online = bcm59056_is_ac_online(bat);
 
-	bcm59056_get_vbat_uv(bat);
+	bcm59056_update_fuel_gauge(bat, false);
 	if (usb_online != bat->last_usb_online) {
 		bat->last_usb_online = usb_online;
 		power_supply_changed(bat->usb_psy);
@@ -602,8 +792,11 @@ static int bcm59056_battery_probe(struct platform_device *pdev)
 	bat->dev = &pdev->dev;
 	bat->mfd = bcm590xx;
 	bat->last_vbat_uv = 3900000;
+	bat->last_ocv_mv = 3900;
+	bat->last_ibat_ua = 0;
 	bat->last_temp_dC = 260;
 	bat->chg_current_ua = 450000;
+	mutex_init(&bat->fg_lock);
 	INIT_WORK(&bat->extcon_work, bcm59056_extcon_work);
 	INIT_DELAYED_WORK(&bat->poll_work, bcm59056_battery_poll);
 
@@ -639,11 +832,18 @@ static int bcm59056_battery_probe(struct platform_device *pdev)
 			 ctrl, m1, l1, fm, fl, rtm_raw);
 	}
 
+	/* Enable BCM59056 hardware fuel gauge coulomb counter */
+	if (regmap_update_bits(bcm590xx->regmap_sec, BCM59056_REG_FG_HOSTEN,
+			       BCM59056_FG_HOSTEN_EN,
+			       BCM59056_FG_HOSTEN_EN) == 0)
+		bat->fg_enabled = true;
+
 	if (bat->edev)
 		bcm59056_apply_extcon_state(bat);
 
-	uv = bcm59056_get_vbat_uv(bat);
-	cap = bcm59056_mv_to_capacity(uv / 1000);
+	bcm59056_update_fuel_gauge(bat, true);
+	uv = bat->last_vbat_uv;
+	cap = clamp((bat->soc_x100 + 50) / 100, 0, 100);
 	bcm59056_get_temp_dC(bat);
 	usb = bcm59056_is_usb_online(bat);
 	bat->last_usb_online = usb;
