@@ -4121,6 +4121,105 @@ void hci_req_cmd_complete(struct hci_dev *hdev, u16 opcode, u8 status,
 	spin_unlock_irqrestore(&hdev->cmd_q.lock, flags);
 }
 
+static DEFINE_MUTEX(hci_vsc_pt_mutex);
+static DEFINE_SPINLOCK(hci_vsc_pt_lock);
+static struct {
+	struct hci_dev *hdev;
+	u16 opcode;
+	struct sk_buff *rsp;
+	struct completion done;
+	bool active;
+} hci_vsc_pt_waiter;
+
+static bool hci_vsc_pt_intercept_rx(struct hci_dev *hdev, struct sk_buff *skb)
+{
+	const struct hci_event_hdr *ev;
+	const struct hci_ev_cmd_complete *cc;
+	unsigned long flags;
+
+	if (hci_skb_pkt_type(skb) != HCI_EVENT_PKT)
+		return false;
+	if (skb->len < sizeof(*ev) + sizeof(*cc))
+		return false;
+
+	ev = (const struct hci_event_hdr *)skb->data;
+	if (ev->evt != HCI_EV_CMD_COMPLETE)
+		return false;
+
+	cc = (const struct hci_ev_cmd_complete *)(skb->data + sizeof(*ev));
+
+	spin_lock_irqsave(&hci_vsc_pt_lock, flags);
+	if (hci_vsc_pt_waiter.active &&
+	    hci_vsc_pt_waiter.hdev == hdev &&
+	    le16_to_cpu(cc->opcode) == hci_vsc_pt_waiter.opcode) {
+		skb_pull(skb, sizeof(*ev) + sizeof(*cc));
+		hci_vsc_pt_waiter.rsp = skb;
+		hci_vsc_pt_waiter.active = false;
+		complete(&hci_vsc_pt_waiter.done);
+		spin_unlock_irqrestore(&hci_vsc_pt_lock, flags);
+		return true;
+	}
+	spin_unlock_irqrestore(&hci_vsc_pt_lock, flags);
+	return false;
+}
+
+struct sk_buff *hci_cmd_sync_vsc_passthrough(struct hci_dev *hdev, u16 opcode,
+					     u32 plen, const void *param,
+					     u32 timeout)
+{
+	struct sk_buff *skb, *rsp = NULL;
+	struct hci_command_hdr *hdr;
+	unsigned long flags;
+	long rem;
+
+	if (!hci_dev_test_flag(hdev, HCI_USER_CHANNEL))
+		return __hci_cmd_sync(hdev, opcode, plen, param, timeout);
+
+	if (!test_bit(HCI_UP, &hdev->flags) || !test_bit(HCI_RUNNING, &hdev->flags))
+		return ERR_PTR(-ENETDOWN);
+
+	skb = bt_skb_alloc(HCI_COMMAND_HDR_SIZE + plen, GFP_KERNEL);
+	if (!skb)
+		return ERR_PTR(-ENOMEM);
+
+	hci_skb_pkt_type(skb) = HCI_COMMAND_PKT;
+	hci_skb_opcode(skb) = opcode;
+	hdr = skb_put(skb, HCI_COMMAND_HDR_SIZE);
+	hdr->opcode = cpu_to_le16(opcode);
+	hdr->plen = plen;
+	if (plen && param)
+		skb_put_data(skb, param, plen);
+
+	mutex_lock(&hci_vsc_pt_mutex);
+
+	spin_lock_irqsave(&hci_vsc_pt_lock, flags);
+	hci_vsc_pt_waiter.hdev = hdev;
+	hci_vsc_pt_waiter.opcode = opcode;
+	hci_vsc_pt_waiter.rsp = NULL;
+	init_completion(&hci_vsc_pt_waiter.done);
+	hci_vsc_pt_waiter.active = true;
+	spin_unlock_irqrestore(&hci_vsc_pt_lock, flags);
+
+	skb_queue_tail(&hdev->raw_q, skb);
+	queue_work(hdev->workqueue, &hdev->tx_work);
+
+	rem = wait_for_completion_timeout(&hci_vsc_pt_waiter.done, timeout);
+
+	spin_lock_irqsave(&hci_vsc_pt_lock, flags);
+	hci_vsc_pt_waiter.active = false;
+	rsp = hci_vsc_pt_waiter.rsp;
+	hci_vsc_pt_waiter.rsp = NULL;
+	spin_unlock_irqrestore(&hci_vsc_pt_lock, flags);
+
+	mutex_unlock(&hci_vsc_pt_mutex);
+
+	if (!rsp)
+		return ERR_PTR(rem == 0 ? -ETIMEDOUT : -EIO);
+
+	return rsp;
+}
+EXPORT_SYMBOL(hci_cmd_sync_vsc_passthrough);
+
 static void hci_rx_work(struct work_struct *work)
 {
 	struct hci_dev *hdev = container_of(work, struct hci_dev, rx_work);
@@ -4138,6 +4237,12 @@ static void hci_rx_work(struct work_struct *work)
 
 		/* Send copy to monitor */
 		hci_send_to_monitor(hdev, skb);
+
+		if (hci_dev_test_flag(hdev, HCI_USER_CHANNEL) &&
+		    !test_bit(HCI_INIT, &hdev->flags) &&
+		    hci_vsc_pt_intercept_rx(hdev, skb)) {
+			continue;
+		}
 
 		if (atomic_read(&hdev->promisc)) {
 			/* Send copy to the sockets */

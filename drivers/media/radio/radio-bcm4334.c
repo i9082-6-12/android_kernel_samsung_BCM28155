@@ -144,11 +144,16 @@ static int bcm4334_fm_acquire_hci(struct bcm4334_fm *fm)
 	}
 
 	if (hci_dev_test_flag(hdev, HCI_USER_CHANNEL)) {
-		dev_warn_ratelimited(fm->dev,
-				     "hci%d is exclusively owned by Bluetooth user channel\n",
-				     hci_index);
-		hci_dev_put(hdev);
-		return -EBUSY;
+		if (!test_bit(HCI_UP, &hdev->flags)) {
+			dev_warn_ratelimited(fm->dev,
+					     "hci%d user channel not up yet\n",
+					     hci_index);
+			hci_dev_put(hdev);
+			return -EAGAIN;
+		}
+		fm->hdev_opened_by_us = false;
+		fm->hdev = hdev;
+		return 0;
 	}
 
 	if (!test_bit(HCI_UP, &hdev->flags)) {
@@ -191,16 +196,14 @@ static int bcm4334_fm_reg_write(struct bcm4334_fm *fm, u8 reg,
 	if (!fm->hdev || len == 0 || len > 16)
 		return -EINVAL;
 
-	if (hci_dev_test_flag(fm->hdev, HCI_USER_CHANNEL))
-		return -EBUSY;
-
 	cmd[0] = reg;
 	cmd[1] = BCM_FM_I2C_WRITE;
 	cmd[2] = len;
 	memcpy(&cmd[3], data, len);
 
-	skb = __hci_cmd_sync(fm->hdev, BCM_HCI_OP_FM_I2C, 3 + len, cmd,
-			     msecs_to_jiffies(BCM_HCI_TIMEOUT_MS));
+	skb = hci_cmd_sync_vsc_passthrough(fm->hdev, BCM_HCI_OP_FM_I2C,
+					   3 + len, cmd,
+					   msecs_to_jiffies(BCM_HCI_TIMEOUT_MS));
 	if (IS_ERR(skb))
 		return PTR_ERR(skb);
 
@@ -221,15 +224,13 @@ static int bcm4334_fm_reg_read(struct bcm4334_fm *fm, u8 reg,
 	if (!fm->hdev || len == 0 || len > 32)
 		return -EINVAL;
 
-	if (hci_dev_test_flag(fm->hdev, HCI_USER_CHANNEL))
-		return -EBUSY;
-
 	cmd[0] = reg;
 	cmd[1] = BCM_FM_I2C_READ;
 	cmd[2] = len;
 
-	skb = __hci_cmd_sync(fm->hdev, BCM_HCI_OP_FM_I2C, sizeof(cmd), cmd,
-			     msecs_to_jiffies(BCM_HCI_TIMEOUT_MS));
+	skb = hci_cmd_sync_vsc_passthrough(fm->hdev, BCM_HCI_OP_FM_I2C,
+					   sizeof(cmd), cmd,
+					   msecs_to_jiffies(BCM_HCI_TIMEOUT_MS));
 	if (IS_ERR(skb))
 		return PTR_ERR(skb);
 
@@ -383,10 +384,14 @@ static void bcm4334_fm_power_off(struct bcm4334_fm *fm)
 	if (!fm->powered)
 		return;
 
-	cancel_delayed_work_sync(&fm->rds_work);
-	bcm4334_fm_write_u8(fm, BCM_FM_REG_RDS_SYS, 0x00);
+	/* Clear flags and drop fm->lock before cancel_delayed_work_sync() to avoid AB-BA deadlock */
 	fm->powered = false;
 	fm->rds_enabled = false;
+	mutex_unlock(&fm->lock);
+	cancel_delayed_work_sync(&fm->rds_work);
+	mutex_lock(&fm->lock);
+
+	bcm4334_fm_write_u8(fm, BCM_FM_REG_RDS_SYS, 0x00);
 	bcm4334_fm_release_hci(fm);
 	dev_info(fm->dev, "BCM4334 FM tuner powered off\n");
 }
